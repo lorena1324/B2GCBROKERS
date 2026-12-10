@@ -42,7 +42,8 @@ Para probar una operación completa con datos reales, sin el demo:
 1. Ejecuta de nuevo todo `supabase/schema.sql` en el SQL Editor (trae el orden nuevo de firmas y las reglas de la puja).
 2. En **Authentication → Users → Add user**, crea los dos correos con la contraseña que defina el equipo y marca **Auto Confirm User**.
 3. Ejecuta `supabase/usuarios_equipo.sql`. Las dos empresas quedan aprobadas.
-4. El banco publica una cartera con una ventana corta (por ejemplo, de ahora a 10 minutos), la casa de cobranza oferta y, al cerrar la subasta, la plataforma del banco adjudica sola la mejor oferta. Luego firma el comprador, firma el banco, pago con comprobante, confirmación, entrega y paz y salvo.
+4. Ejecuta `supabase/cierre_automatico.sql`: programa una tarea que cada minuto cierra las subastas vencidas, adjudica la mejor oferta (o la deja desierta) y envía los avisos, aunque nadie tenga la plataforma abierta.
+5. El banco envía la cartera a revisión, B²GC la publica (la subasta dura 1 hora), la casa de cobranza pide participar (NDA, LOI y póliza), el banco la aprueba, ella oferta y, al cerrar la subasta, el servidor adjudica solo la mejor oferta. Luego firma el comprador, firma el banco, pago con comprobante, confirmación, entrega y paz y salvo.
 
 ## Entorno de pruebas (demo)
 
