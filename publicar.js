@@ -288,6 +288,7 @@ async function submitPublishDemo() {
   if (missing.length) { renderPublishDocs(); return err(`Faltan documentos: ${missing.map(d => d.label).join("; ")}.`); }
   if (!confirm("¿Enviar la cartera a revisión?\n\nB²GC Brokers validará la información. Mientras esté en revisión puedes corregirla o eliminarla.\n\nCuando B²GC la publique ya no podrás modificarla ni eliminarla.")) return;
 
+  if (appState.realMode) return realSubmitPublish(params, modality, reserve, v("#pb-notes"));
   const btn = $("#pb-submit");
   btn.disabled = true; btn.textContent = "Enviando…";
   const s = pubDraft.base.summary;
@@ -323,7 +324,7 @@ async function submitPublishDemo() {
 /* =========================================================
    CORREGIR O ELIMINAR (vendedor en revisión · admin siempre)
    ========================================================= */
-const demoPortfolio = id => (appState.demoPortfolios || []).find(p => p.id === id);
+const demoPortfolio = id => appState.realMode ? realPortfolioView(id) : (appState.demoPortfolios || []).find(p => p.id === id);
 
 function openPortfolioEdit(id, asAdmin = false) {
   const p = demoPortfolio(id);
@@ -365,6 +366,7 @@ function openPortfolioEdit(id, asAdmin = false) {
 }
 
 function savePortfolioEdit(id, asAdmin) {
+  if (appState.realMode) return realSavePortfolioEdit(id, asAdmin);
   const p = demoPortfolio(id);
   if (!p) return;
   const v = s => ($(s)?.value || "").trim();
@@ -386,6 +388,7 @@ function savePortfolioEdit(id, asAdmin) {
 }
 
 async function replacePortfolioDoc(id, key, input, asAdmin) {
+  if (appState.realMode) return realReplacePortfolioDoc(id, key, input, asAdmin);
   const p = demoPortfolio(id);
   const file = input.files?.[0];
   if (!p || !file) return;
@@ -399,6 +402,7 @@ async function replacePortfolioDoc(id, key, input, asAdmin) {
 }
 
 function deletePortfolio(id, asAdmin) {
+  if (appState.realMode) return realDeletePortfolio(id, asAdmin);
   const p = demoPortfolio(id);
   if (!p) return;
   if (!asAdmin && p.stage !== "revision") { showToast("La cartera ya fue publicada: no se puede eliminar."); return; }
@@ -542,6 +546,7 @@ function openPublishSchedule(id) {
 }
 
 function publishPortfolio(id) {
+  if (appState.realMode) return realPublishPortfolio(id);
   const p = demoPortfolio(id);
   const start = Date.parse($("#ps-start")?.value || "");
   if (!p || !isFinite(start)) { showToast("Elige la fecha y hora de la subasta."); return; }
@@ -565,7 +570,7 @@ const participationOf = lotId => (appState.participation || {})[lotId] || {};
 
 /* Los postores de los datos de ejemplo ya fueron aprobados por el vendedor */
 function participationStatus(lotId, company = appState.company) {
-  if (appState.realMode) return "aprobada"; // en el modo real lo valida el servidor
+  if (appState.realMode) return realParticipation(lotId, company)?.status || null; // el servidor lo vuelve a validar al ofertar
   const st = participationOf(lotId)[company];
   if (st) return st;
   if (demoBids.some(b => b.lotId === lotId && b.buyer === company)) return "aprobada";
@@ -623,6 +628,7 @@ async function submitParticipation(lotId) {
   if (!$("#rp-nda")?.checked) return err("Debes aceptar el acuerdo de confidencialidad (NDA).");
   if (!loi) return err("Sube la carta de intención (LOI) firmada.");
   if (!pol) return err("Adjunta el recibo de pago de la póliza de seriedad de la oferta.");
+  if (appState.realMode) return realSubmitParticipation(lotId, loi, pol);
   const base = `part:${lotId}:${appState.company}`;
   try { await putFile(`${base}:loi`, loi); await putFile(`${base}:poliza`, pol); } catch { }
   appState.participation = appState.participation || {};
@@ -658,6 +664,7 @@ function decideParticipation(lotId, company, status) {
 }
 
 function renderParticipationRequests() {
+  if (appState.realMode) return renderRealParticipationRequests();
   const rows = originatorLots.flatMap(l => Object.entries(participationOf(l.id)).map(([company, status]) => ({ lot: l, company, status })));
   return `
     <div class="card page-card" style="margin-top:18px">
@@ -684,7 +691,7 @@ function bidRuleError(lot, percent) {
   const base = reserveOf(lot.id);
   const top = topBid(lot.id);
   if (!(percent >= 0.1 && percent <= 100)) return "El porcentaje debe estar entre 0,1% y 100%.";
-  if (!lot.real && percent < base) return `Tu oferta (${percent}%) está por debajo del precio base de ${base}% (${pctMoney(lot, base)}). Súbela e intenta de nuevo.`;
+  if (percent < base) return `Tu oferta (${percent}%) está por debajo del precio base de ${base}% (${pctMoney(lot, base)}). Súbela e intenta de nuevo.`;
   if (top && percent <= top.percent) return `Tu oferta debe superar la última puja (${top.percent}% · ${pctMoney(lot, top.percent)}). No se aceptan ofertas iguales ni menores.`;
   return null;
 }

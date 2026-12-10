@@ -162,6 +162,7 @@ function saveNotifs(list) {
 /* to: nombre de la empresa o "admin". link: { page, op, lot } */
 function notify(to, text, link = null, key = null) {
   if (appState.qaRunning || !to) return;
+  if (appState.realMode) { realSendNotif(to, text, link, key); return; } // llega a la empresa en cualquier computador
   const list = loadNotifs();
   if (key && list.some(n => n.key === key)) return; // el mismo aviso no se repite
   list.push({ id: `N-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, to, text, link, key, at: Date.now(), read: false });
@@ -169,7 +170,7 @@ function notify(to, text, link = null, key = null) {
   renderBell();
 }
 
-const myNotifs = () => loadNotifs().filter(n => n.to === appState.company).sort((a, b) => b.at - a.at);
+const myNotifs = () => (appState.realMode ? real.notifs : loadNotifs()).filter(n => n.to === appState.company).sort((a, b) => b.at - a.at);
 
 function renderBell() {
   const host = $("#notif-bell");
@@ -201,6 +202,7 @@ function toggleNotifPanel(event) {
 }
 
 function markNotifsRead() {
+  if (appState.realMode) { realMarkRead(myNotifs().filter(n => !n.read).map(n => n.id)); $("#notif-panel")?.remove(); renderBell(); return; }
   const list = loadNotifs();
   list.forEach(n => { if (n.to === appState.company) n.read = true; });
   saveNotifs(list);
@@ -209,11 +211,12 @@ function markNotifsRead() {
 }
 
 function openNotif(id) {
-  const list = loadNotifs();
+  const list = appState.realMode ? real.notifs : loadNotifs();
   const n = list.find(x => x.id === id);
   if (!n) return;
+  if (appState.realMode) realMarkRead([id]);
   n.read = true;
-  saveNotifs(list);
+  if (!appState.realMode) saveNotifs(list);
   $("#notif-panel")?.remove();
   renderBell();
   if (n.link?.page) navigate(null, n.link.page);

@@ -661,12 +661,295 @@ create policy "docs operación: ver las partes o admin" on storage.objects for s
       and (o.seller_company = public.my_company_id() or o.buyer_company = public.my_company_id()))));
 
 -- ---------------------------------------------------------
+-- REVISIÓN DICIEMBRE 2026 EN EL MODO REAL
+-- Publicación con revisión de B²GC, subasta de 1 hora programada
+-- por B²GC, y casas de cobranza aprobadas (NDA, LOI y póliza)
+-- antes de ofertar.
+-- ---------------------------------------------------------
+alter table public.portfolios add column if not exists details jsonb;          -- quién ofrece, estado, fecha de corte, moneda y documentos
+alter table public.portfolios add column if not exists published_at timestamptz;
+alter table public.portfolios alter column starts_at drop not null;            -- en revisión aún no tiene fecha
+alter table public.portfolios alter column ends_at drop not null;
+alter table public.portfolios drop constraint if exists portfolios_status_check;
+alter table public.portfolios add constraint portfolios_status_check
+  check (status in ('revision', 'publicada', 'adjudicada', 'vendida', 'cancelada', 'desierta'));
+
+-- La entidad vendedora envía la cartera a revisión (sin fechas: las fija B²GC al publicarla)
+create or replace function public.submit_portfolio(p_title text, p_type text, p_modality text, p_nominal numeric,
+  p_debtors integer, p_obligations integer, p_reserve numeric, p_description text, p_details jsonb, p_composition jsonb)
+returns public.portfolios
+language plpgsql security definer set search_path = public as $$
+declare c public.companies; p public.portfolios; n integer;
+begin
+  c := public.require_company('vendedor');
+  if length(trim(coalesce(p_title, ''))) < 4 then raise exception 'Escribe el nombre de la cartera.'; end if;
+  if coalesce(p_nominal, 0) <= 0 or coalesce(p_obligations, 0) <= 0 then raise exception 'La base no tiene valor ni obligaciones.'; end if;
+  if p_reserve is null or p_reserve < 0 or p_reserve > 100 then raise exception 'El precio mínimo de venta debe estar entre 0%% y 100%%.'; end if;
+  c.ref_prefix := public.company_ref_prefix(c.id);
+  select count(distinct coalesce(parent_code, code)) + 1 into n from public.portfolios where seller_company = c.id;
+  insert into public.portfolios (code, seller_company, seller_name, title, type, modality, nominal, debtors, obligations,
+                                 reserve_percent, starts_at, ends_at, description, details, composition, status)
+  values (c.ref_prefix || lpad(n::text, 3, '0'), c.id, c.name, trim(p_title), p_type, coalesce(p_modality, 'Subasta privada'),
+          p_nominal, greatest(coalesce(p_debtors, p_obligations), 1), p_obligations, p_reserve, null, null,
+          p_description, coalesce(p_details, '{}'::jsonb), p_composition, 'revision')
+  returning * into p;
+  return p;
+end $$;
+
+-- Mientras está en revisión, la entidad vendedora puede corregirla; B²GC Brokers siempre
+create or replace function public.update_portfolio(p_portfolio uuid, p_title text, p_modality text, p_reserve numeric,
+  p_description text, p_details jsonb) returns public.portfolios
+language plpgsql security definer set search_path = public as $$
+declare p public.portfolios; adm boolean := public.is_admin();
+begin
+  select * into p from public.portfolios where id = p_portfolio for update;
+  if p.id is null then raise exception 'Cartera no encontrada.'; end if;
+  if not adm then
+    if p.seller_company <> public.my_company_id() then raise exception 'Cartera no encontrada.'; end if;
+    if p.status <> 'revision' then raise exception 'B²GC ya publicó esta cartera: no se puede modificar.'; end if;
+  end if;
+  if p_reserve is not null and (p_reserve < 0 or p_reserve > 100) then raise exception 'El precio mínimo de venta debe estar entre 0%% y 100%%.'; end if;
+  update public.portfolios set
+    title = coalesce(nullif(trim(p_title), ''), title), modality = coalesce(p_modality, modality),
+    reserve_percent = coalesce(p_reserve, reserve_percent), description = coalesce(p_description, description),
+    details = coalesce(details, '{}'::jsonb) || coalesce(p_details, '{}'::jsonb)
+   where id = p.id returning * into p;
+  return p;
+end $$;
+
+create or replace function public.delete_portfolio(p_portfolio uuid) returns public.portfolios
+language plpgsql security definer set search_path = public as $$
+declare p public.portfolios; adm boolean := public.is_admin();
+begin
+  select * into p from public.portfolios where id = p_portfolio for update;
+  if p.id is null then raise exception 'Cartera no encontrada.'; end if;
+  if not adm and (p.seller_company <> public.my_company_id() or p.status <> 'revision') then
+    raise exception 'Solo puedes eliminar carteras tuyas que sigan en revisión.';
+  end if;
+  if p.status in ('adjudicada', 'vendida') then raise exception 'La cartera ya está en cierre: no se puede eliminar.'; end if;
+  update public.portfolios set status = 'cancelada' where id = p.id returning * into p;
+  return p;
+end $$;
+
+-- B²GC Brokers la publica y programa la subasta en vivo: dura 1 hora
+create or replace function public.admin_publish_portfolio(p_portfolio uuid, p_starts timestamptz) returns public.portfolios
+language plpgsql security definer set search_path = public as $$
+declare p public.portfolios;
+begin
+  if not public.is_admin() then raise exception 'Solo B²GC Brokers puede publicar carteras.'; end if;
+  if p_starts is null or p_starts < now() - interval '1 minute' then raise exception 'La fecha de la subasta debe ser futura.'; end if;
+  update public.portfolios set status = 'publicada', starts_at = p_starts, ends_at = p_starts + interval '1 hour', published_at = now()
+   where id = p_portfolio and status = 'revision' returning * into p;
+  if p.id is null then raise exception 'La cartera no está en revisión.'; end if;
+  return p;
+end $$;
+
+-- Subasta cerrada sin ofertas válidas
+create or replace function public.mark_portfolio_desierta(p_portfolio uuid) returns public.portfolios
+language plpgsql security definer set search_path = public as $$
+declare p public.portfolios;
+begin
+  select * into p from public.portfolios where id = p_portfolio for update;
+  if p.id is null or not (public.is_admin() or p.seller_company = public.my_company_id()) then raise exception 'Cartera no encontrada.'; end if;
+  if p.status <> 'publicada' or p.ends_at is null or now() < p.ends_at then raise exception 'La subasta no ha cerrado.'; end if;
+  if exists (select 1 from public.bids where portfolio_id = p.id and status = 'enviada') then raise exception 'La subasta tiene ofertas.'; end if;
+  update public.portfolios set status = 'desierta' where id = p.id returning * into p;
+  return p;
+end $$;
+
+-- Mercado: las carteras en revisión no se ven; incluye los parámetros, la composición y el precio base
+drop function if exists public.market_portfolios();
+create or replace function public.market_portfolios()
+returns table (id uuid, code text, seller_name text, title text, type text, modality text, nominal numeric,
+               debtors integer, obligations integer, starts_at timestamptz, ends_at timestamptz, description text,
+               status text, created_at timestamptz, parent_code text, tramo text, tramo_label text, details jsonb, composition jsonb,
+               reserve_percent numeric)
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform public.require_company(null);
+  return query
+    select p.id, p.code, p.seller_name, p.title, p.type, p.modality, p.nominal, p.debtors, p.obligations,
+           p.starts_at, p.ends_at, p.description, p.status, p.created_at, p.parent_code, p.tramo, p.tramo_label,
+           p.details - 'docs' - 'history', p.composition, p.reserve_percent  -- precio base: con él abre la subasta
+      from public.portfolios p
+     where p.status not in ('cancelada', 'revision')
+     order by p.ends_at;
+end $$;
+
+-- Casas de cobranza que piden participar: NDA aceptado, LOI firmada y recibo de la póliza de seriedad
+create table if not exists public.participations (
+  id uuid primary key default gen_random_uuid(),
+  portfolio_id uuid not null references public.portfolios on delete cascade,
+  buyer_company uuid not null references public.companies on delete cascade,
+  buyer_name text not null,
+  status text not null default 'pendiente' check (status in ('pendiente', 'aprobada', 'rechazada')),
+  nda_at timestamptz not null default now(),
+  loi_path text not null,
+  loi_name text,
+  poliza_path text not null,
+  poliza_name text,
+  decided_at timestamptz,
+  created_at timestamptz not null default now(),
+  unique (portfolio_id, buyer_company)
+);
+alter table public.participations enable row level security;
+drop policy if exists "participaciones: partes o admin" on public.participations;
+create policy "participaciones: partes o admin" on public.participations for select to authenticated
+  using (buyer_company = public.my_company_id()
+         or exists (select 1 from public.portfolios p where p.id = portfolio_id and p.seller_company = public.my_company_id())
+         or public.is_admin());
+
+create or replace function public.request_participation(p_portfolio uuid, p_loi_path text, p_loi_name text,
+  p_poliza_path text, p_poliza_name text) returns public.participations
+language plpgsql security definer set search_path = public as $$
+declare c public.companies; p public.portfolios; r public.participations;
+begin
+  c := public.require_company('comprador');
+  select * into p from public.portfolios where id = p_portfolio;
+  if p.id is null or p.status <> 'publicada' then raise exception 'Esta cartera no está disponible.'; end if;
+  if p.ends_at is not null and now() >= p.ends_at then raise exception 'La subasta de esta cartera ya cerró.'; end if;
+  if p_loi_path not like p.id::text || '/' || c.id::text || '/%' or p_poliza_path not like p.id::text || '/' || c.id::text || '/%' then
+    raise exception 'Ruta de archivo no válida.';
+  end if;
+  insert into public.participations (portfolio_id, buyer_company, buyer_name, loi_path, loi_name, poliza_path, poliza_name)
+  values (p.id, c.id, c.name, p_loi_path, p_loi_name, p_poliza_path, p_poliza_name)
+  on conflict (portfolio_id, buyer_company) do update
+    set status = case when participations.status = 'aprobada' then 'aprobada' else 'pendiente' end,
+        nda_at = now(), loi_path = excluded.loi_path, loi_name = excluded.loi_name,
+        poliza_path = excluded.poliza_path, poliza_name = excluded.poliza_name, decided_at = null
+  returning * into r;
+  return r;
+end $$;
+
+create or replace function public.decide_participation(p_id uuid, p_status text) returns public.participations
+language plpgsql security definer set search_path = public as $$
+declare r public.participations; p public.portfolios;
+begin
+  if p_status not in ('aprobada', 'rechazada') then raise exception 'Estado no válido.'; end if;
+  select * into r from public.participations where id = p_id for update;
+  if r.id is null then raise exception 'Solicitud no encontrada.'; end if;
+  select * into p from public.portfolios where id = r.portfolio_id;
+  if not (public.is_admin() or p.seller_company = public.my_company_id()) then raise exception 'Solo la entidad dueña de la cartera decide.'; end if;
+  update public.participations set status = p_status, decided_at = now() where id = r.id returning * into r;
+  return r;
+end $$;
+
+-- Solo ofertan las casas de cobranza aprobadas por la entidad vendedora
+create or replace function public.place_bid(p_portfolio uuid, p_percent numeric, p_note text) returns public.bids
+language plpgsql security definer set search_path = public as $$
+declare c public.companies; p public.portfolios; best numeric; b public.bids;
+begin
+  c := public.require_company('comprador');
+  select * into p from public.portfolios where id = p_portfolio for update;
+  if p.id is null or p.status in ('cancelada', 'revision') then raise exception 'Cartera no encontrada.'; end if;
+  if p.status = 'desierta' then raise exception 'La subasta de esta cartera ya cerró.'; end if;
+  if p.status <> 'publicada' then raise exception 'Esta cartera ya fue adjudicada.'; end if;
+  if not exists (select 1 from public.participations where portfolio_id = p.id and buyer_company = c.id and status = 'aprobada') then
+    raise exception 'La entidad vendedora aún no te aprueba para ofertar en esta subasta.';
+  end if;
+  if now() < p.starts_at then raise exception 'La subasta aún no ha comenzado.'; end if;
+  if now() >= p.ends_at then raise exception 'La subasta de esta cartera ya cerró.'; end if;
+  if p_percent is null or p_percent < 0.1 or p_percent > 100 then raise exception 'El porcentaje debe estar entre 0,1%% y 100%%.'; end if;
+  select max(percent) into best from public.bids where portfolio_id = p.id and status <> 'rechazada';
+  if p_percent < p.reserve_percent then raise exception 'Tu oferta está por debajo del precio base: % del nominal.', p.reserve_percent; end if;
+  if best is not null and p_percent <= best then raise exception 'Tu oferta debe superar la última puja: % del nominal.', best; end if;
+  if p.ends_at - now() < interval '3 minutes' then
+    update public.portfolios set ends_at = now() + interval '3 minutes' where id = p.id;
+  end if;
+  insert into public.bids (portfolio_id, buyer_company, buyer_name, percent, note, prev_best, below_last)
+  values (p.id, c.id, c.name, round(p_percent, 1), nullif(trim(p_note), ''), best, best is not null and p_percent < best)
+  returning * into b;
+  -- Avisos: a quienes ya pujaron ("te superaron") y a la entidad vendedora
+  insert into public.notifications (to_company, text, link)
+  select distinct x.buyer_company, 'Te superaron en ' || p.code || ': la oferta más alta ahora es ' || b.percent || '%.',
+         jsonb_build_object('page', 'subastas', 'lot', p.code)
+    from public.bids x where x.portfolio_id = p.id and x.buyer_company <> c.id and x.status <> 'rechazada';
+  insert into public.notifications (to_company, text, link)
+  values (p.seller_company, 'Nueva oferta en ' || p.code || ': ' || b.percent || '% del nominal.', jsonb_build_object('page', 'ofertas'));
+  return b;
+end $$;
+
+-- B²GC también puede reemplazar documentos del data room; subir dos veces el mismo archivo lo reemplaza
+drop policy if exists "data room: subir el vendedor" on storage.objects;
+create policy "data room: subir el vendedor" on storage.objects for insert to authenticated
+  with check (bucket_id = 'portfolio-docs' and (public.is_admin() or exists (
+    select 1 from public.portfolios p where p.id::text = (storage.foldername(name))[1] and p.seller_company = public.my_company_id())));
+drop policy if exists "data room: reemplazar el vendedor" on storage.objects;
+create policy "data room: reemplazar el vendedor" on storage.objects for update to authenticated
+  using (bucket_id = 'portfolio-docs' and (public.is_admin() or exists (
+    select 1 from public.portfolios p where p.id::text = (storage.foldername(name))[1] and p.seller_company = public.my_company_id())));
+
+-- Archivos de la solicitud: carpeta <cartera>/<casa de cobranza>/
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('participation-docs', 'participation-docs', false, 10485760)
+on conflict (id) do update set file_size_limit = excluded.file_size_limit;
+drop policy if exists "participación: subir la casa de cobranza" on storage.objects;
+create policy "participación: subir la casa de cobranza" on storage.objects for insert to authenticated
+  with check (bucket_id = 'participation-docs' and (storage.foldername(name))[2] = public.my_company_id()::text);
+drop policy if exists "participación: reemplazar la casa de cobranza" on storage.objects;
+create policy "participación: reemplazar la casa de cobranza" on storage.objects for update to authenticated
+  using (bucket_id = 'participation-docs' and (storage.foldername(name))[2] = public.my_company_id()::text);
+drop policy if exists "participación: ver partes o admin" on storage.objects;
+create policy "participación: ver partes o admin" on storage.objects for select to authenticated
+  using (bucket_id = 'participation-docs' and (
+    (storage.foldername(name))[2] = public.my_company_id()::text or public.is_admin()
+    or exists (select 1 from public.portfolios p where p.id::text = (storage.foldername(name))[1] and p.seller_company = public.my_company_id())));
+
+-- El data room de una cartera en revisión solo lo ven la entidad vendedora y B²GC
+drop policy if exists "data room: ver empresas aprobadas" on storage.objects;
+create policy "data room: ver empresas aprobadas" on storage.objects for select to authenticated
+  using (bucket_id = 'portfolio-docs' and (public.is_admin() or exists (
+    select 1 from public.portfolios p where p.id::text = (storage.foldername(name))[1]
+      and (p.seller_company = public.my_company_id() or (p.status <> 'revision' and public.i_am_approved())))));
+
+-- Avisos de la plataforma (campana): llegan a la empresa en cualquier computador
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  to_company uuid references public.companies on delete cascade,
+  to_admin boolean not null default false,
+  text text not null,
+  link jsonb,
+  key text,
+  read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists notifications_once on public.notifications (coalesce(to_company::text, 'admin'), key) where key is not null;
+alter table public.notifications enable row level security;
+drop policy if exists "avisos: los propios" on public.notifications;
+create policy "avisos: los propios" on public.notifications for select to authenticated
+  using (to_company = public.my_company_id() or (to_admin and public.is_admin()));
+
+-- p_to: nombre de la empresa o 'admin'
+create or replace function public.notify_company(p_to text, p_text text, p_link jsonb default null, p_key text default null) returns integer
+language plpgsql security definer set search_path = public as $$
+declare n integer := 0;
+begin
+  if not (public.is_admin() or public.my_company_id() is not null) then raise exception 'Debes iniciar sesión.'; end if;
+  if coalesce(trim(p_text), '') = '' then return 0; end if;
+  if p_to = 'admin' then
+    insert into public.notifications (to_admin, text, link, key) values (true, left(p_text, 600), p_link, p_key) on conflict do nothing;
+    get diagnostics n = row_count;
+  else
+    insert into public.notifications (to_company, text, link, key)
+    select c.id, left(p_text, 600), p_link, p_key from public.companies c where c.name = p_to on conflict do nothing;
+    get diagnostics n = row_count;
+  end if;
+  return n;
+end $$;
+
+create or replace function public.mark_notifications_read(p_ids uuid[]) returns void
+language sql security definer set search_path = public as $$
+  update public.notifications set read = true
+   where id = any(p_ids) and (to_company = public.my_company_id() or (to_admin and public.is_admin()));
+$$;
+
+-- ---------------------------------------------------------
 -- PERMISOS DE LECTURA (RLS decide qué filas ve cada uno) y
 -- recarga de la API para que vea las tablas y funciones nuevas
 -- ---------------------------------------------------------
 grant usage on schema public to anon, authenticated;
-revoke all on public.admins, public.companies, public.portfolios, public.bids, public.operations, public.operation_steps from anon;
-grant select on public.admins, public.companies, public.portfolios, public.bids, public.operations, public.operation_steps to authenticated;
+revoke all on public.admins, public.companies, public.portfolios, public.bids, public.operations, public.operation_steps, public.participations, public.notifications from anon;
+grant select on public.admins, public.companies, public.portfolios, public.bids, public.operations, public.operation_steps, public.participations, public.notifications to authenticated;
 notify pgrst, 'reload schema';
 
 -- Verificación: debe mostrar "B²GC instalado" y cuántas administradoras hay

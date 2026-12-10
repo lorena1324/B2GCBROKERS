@@ -1274,11 +1274,10 @@ function renderPage(page) {
   if (page === "pruebas") { content.innerHTML = renderTestCenter(); runSelfTests(false); return; }
   if (page === "ofertas") { content.innerHTML = renderOffersPage(); startCountdowns(); return; }
   if (page === "publicar") {
-    if (appState.realMode) { content.innerHTML = renderPublishForm(); return; }
-    content.innerHTML = renderPublishFormDemo(); bindPublishForm(); return;
+    content.innerHTML = renderPublishFormDemo(); bindPublishForm(); return; // mismo formulario en el demo y en el modo real
   }
   if (page === "cierre") { content.innerHTML = renderClosingPage(); return; }
-  if (isOrig && page === "oportunidades") { content.innerHTML = renderInterestPage() + (appState.realMode ? "" : renderParticipationRequests()); return; }
+  if (isOrig && page === "oportunidades") { content.innerHTML = renderInterestPage() + renderParticipationRequests(); return; }
   if (page === "subastas") { content.innerHTML = renderAuctionsPage(); startCountdowns(); return; }
   if (!isOrig && ["oportunidades", "mercado"].includes(page)) { content.innerHTML = renderMarketPage(current.title, current.description); startCountdowns(); return; }
 
@@ -1316,7 +1315,7 @@ function renderPage(page) {
               <div class="test-lot-actions">
                 <button class="btn btn-ghost btn-small" onclick="event.stopPropagation();openDetail('${lot.id}')">Ver lote</button>
                 <button class="btn btn-ghost btn-small" onclick="event.stopPropagation();openDetail('${lot.id}', false, 'dataroom')">Data room</button>
-                ${isOrig && lot.stage === "revision" && !appState.realMode ? `<button class="btn btn-navy btn-small" onclick="event.stopPropagation();openPortfolioEdit('${lot.id}')">Corregir o eliminar</button>` : ""}
+                ${isOrig && lot.stage === "revision" ? `<button class="btn btn-navy btn-small" onclick="event.stopPropagation();openPortfolioEdit('${lot.id}')">Corregir o eliminar</button>` : ""}
               </div>
             </article>`).join("")}
         </div>
@@ -2313,7 +2312,7 @@ function submitOffer(lotId) {
 
   if (!lot) return;
   if (auctionState(lot.id) !== "vivo") { showError("Solo se puede ofertar mientras la subasta está en vivo."); return; }
-  if (!lot.real && participationStatus(lot.id) !== "aprobada") { showError("La entidad vendedora debe aprobarte antes de ofertar."); return; }
+  if (participationStatus(lot.id) !== "aprobada") { showError("La entidad vendedora debe aprobarte antes de ofertar."); return; }
   const error = bidRuleError(lot, percent);
   if (error) { showError(error); return; }
   if (!confirm(`¿Confirmas tu oferta de ${percent}% (${pctMoney(lot, percent)}) por ${refOf(lot.id)}?\n\nUna vez enviada no se puede retirar.`)) return;

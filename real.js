@@ -139,7 +139,10 @@ const clearObj = o => Object.keys(o).forEach(k => delete o[k]);
 
 function portfolioToLot(p) {
   const now = Date.now(), start = Date.parse(p.starts_at), end = Date.parse(p.ends_at);
-  const [status, statusClass] = p.status === "vendida" ? ["Vendida", "badge-green"]
+  const review = p.status === "revision";
+  const [status, statusClass] = review ? ["En revisión", "badge-gold"]
+    : p.status === "desierta" ? ["Subasta desierta", "badge-red"]
+    : p.status === "vendida" ? ["Vendida", "badge-green"]
     : p.status === "adjudicada" ? ["En cierre", "badge-gold"]
     : now < start ? ["Próxima", "badge-blue"]
     : now >= end ? ["Subasta finalizada", "badge-gold"]
@@ -147,7 +150,8 @@ function portfolioToLot(p) {
   return {
     id: p.code, uuid: p.id, real: true, title: p.tramo ? `${p.title} · Tramo ${p.tramo}` : p.title, vendedor: p.seller_name, type: p.type,
     amount: fmtM(Number(p.nominal)), discount: "", debtors: fmtN(p.debtors), obligations: p.obligations,
-    status, statusClass, modality: p.modality, deadline: new Date(end).toLocaleDateString("es-CO"),
+    status, statusClass, modality: p.modality, deadline: review || !isFinite(end) ? "—" : new Date(end).toLocaleDateString("es-CO"),
+    stage: review ? "revision" : undefined, params: realParams(p), docs: p.details?.docs || null, currency: p.details?.currency || "COP",
     score: "—", description: p.description || "", dbStatus: p.status,
     parentId: p.parent_code || null, tramo: p.tramo || null, tramoLabel: p.tramo_label || null, composition: p.composition || null
   };
@@ -167,7 +171,7 @@ async function loadRealData() {
   if (err) { showToast(friendlyError(err)); return; }
 
   [lots, originatorLots, buyerOpportunities, demoBids].forEach(a => { a.length = 0; });
-  [lotProfiles, lotReserve, processDemo, real.uuidByCode, real.opUuidByCode].forEach(clearObj);
+  [lotProfiles, lotReserve, processDemo, real.uuidByCode, real.opUuidByCode, real.portfolios].forEach(clearObj);
   appState.offers = [];
   appState.decisions = {};
   appState.operations = [];
@@ -180,8 +184,13 @@ async function loadRealData() {
     codeByUuid[p.id] = p.code;
     real.uuidByCode[p.code] = p.id;
     lots.push(lot);
-    lotProfiles[p.code] = { obligations: p.obligations, likes: 0, favs: 0, comments: 0, offers: 0, bestPercent: 0, startsAt: Date.parse(p.starts_at), endsAt: Date.parse(p.ends_at) };
-    if (mineIds.has(p.id)) { originatorLots.push({ ...lot }); lotReserve[p.code] = Number(p.reserve_percent); }
+    real.portfolios[p.code] = p;
+    const review = p.status === "revision";
+    lotProfiles[p.code] = { obligations: p.obligations, likes: 0, favs: 0, comments: 0, offers: 0, bestPercent: 0, stage: review ? "revision" : undefined,
+      startsAt: review ? Infinity : Date.parse(p.starts_at), endsAt: review ? Infinity : Date.parse(p.ends_at) };
+    if (p.status === "desierta") appState.autoClosed = { ...(appState.autoClosed || {}), [p.code]: "desierta" };
+    if (p.reserve_percent != null) lotReserve[p.code] = Number(p.reserve_percent); // precio base: lo ven todos
+    if (mineIds.has(p.id)) originatorLots.push({ ...lot });
     else if (p.status !== "cancelada") buyerOpportunities.push({ ...lot });
   });
 
@@ -225,6 +234,7 @@ async function loadRealData() {
   lots.forEach(l => { if (l.parentId) tramoCount[l.parentId] = (tramoCount[l.parentId] || 0) + 1; });
   [lots, originatorLots, buyerOpportunities].forEach(list => list.forEach(l => { if (l.parentId) l.tramoCount = tramoCount[l.parentId]; }));
   lots.forEach(l => { l._base = null; });
+  await loadRealExtras();
   syncLotStatuses();
   if (seller && await autoAdjudicateReal()) await loadRealData();
 }
@@ -241,10 +251,20 @@ async function autoAdjudicateReal() {
     if (!p || Date.now() < p.endsAt) continue;
     real.adjTried.add(lot.id);
     const best = bidsFor(lot.id).find(b => b.status === "enviada");
-    if (!best) continue;
+    // Reporte para B²GC: casas de cobranza aprobadas que no pujaron
+    const bidders = new Set(bidsFor(lot.id).map(b => b.buyer));
+    const silent = real.participations.filter(r => r.lotId === lot.id && r.status === "aprobada" && !bidders.has(r.buyer_name)).map(r => r.buyer_name);
+    if (silent.length) notify("admin", `Subasta ${refOf(lot.id)} cerrada: ${silent.length === 1 ? "1 casa de cobranza aprobada no pujó" : `${silent.length} casas de cobranza aprobadas no pujaron`} (${silent.join(", ")}).`, null, `silent:${lot.id}`);
+    if (!best) {
+      const { error } = await sb.rpc("mark_portfolio_desierta", { p_portfolio: lot.uuid });
+      if (!error) { notify(lot.vendedor, `La subasta de ${refOf(lot.id)} cerró sin ofertas válidas (desierta).`, { lot: lot.id }, `desierta:${lot.id}`); done = true; }
+      continue;
+    }
     const { data: op, error } = await sb.rpc("adjudicate_bid", { p_bid: best.id });
     if (error) { console.warn("No se pudo adjudicar automáticamente.", error.message); continue; }
     showToast(`La subasta de ${refOf(lot.id)} cerró: se adjudicó automáticamente a la mejor oferta (${best.percent}%). Operación ${op.code}.`);
+    notify(best.buyer, `¡Ganaste la subasta de ${refOf(lot.id)} con ${best.percent}%! Entra a Cierre de operaciones: te toca firmar el contrato de cesión.`, { page: "cierre", op: op.code }, `adj-c:${lot.id}`);
+    [...bidders].filter(b => b !== best.buyer).forEach(b => notify(b, `La subasta de ${refOf(lot.id)} cerró y se adjudicó a otra oferta.`, { lot: lot.id }, `adj-x:${lot.id}:${b}`));
     done = true;
   }
   return done;
@@ -772,6 +792,14 @@ async function renderRealAdmin() {
   const err = companies.error || portfolios.error || bids.error || ops.error;
   const C = companies.data || [], P = portfolios.data || [], B = bids.data || [], O = ops.data || [];
   real.adminCompanies = C;
+  clearObj(real.portfolios);
+  P.forEach(p => { real.portfolios[p.code] = p; real.uuidByCode[p.code] = p.id; });
+  const [parts, notifs] = await Promise.all([
+    sb.from("participations").select("*"),
+    sb.from("notifications").select("*").eq("to_admin", true).order("created_at", { ascending: false }).limit(40)
+  ]);
+  real.adminParts = parts.data || [];
+  real.notifs = (notifs.data || []).map(realNotif);
 
   // Las operaciones se abren con el mismo detalle de cierre (solo lectura para B²GC)
   appState.operations = O.map(o => {
@@ -792,12 +820,12 @@ async function renderRealAdmin() {
   shell.innerHTML = `
     <header class="admin-top">
       <a class="brand" href="#">B<span class="sup">2</span>GC Brokers <em class="admin-tag">ADMIN</em></a>
-      <nav class="admin-nav">${tabBtn("empresas", "Empresas")}${tabBtn("carteras", "Carteras")}${tabBtn("operaciones", "Operaciones")}${tabBtn("analitica", "Analítica")}</nav>
+      <nav class="admin-nav">${tabBtn("empresas", "Empresas")}${tabBtn("revision", `Carteras por publicar${P.filter(p => p.status === "revision").length ? ` <b>${P.filter(p => p.status === "revision").length}</b>` : ""}`)}${tabBtn("carteras", "Carteras")}${tabBtn("operaciones", "Operaciones")}${tabBtn("analitica", "Analítica")}</nav>
       <div class="admin-top-right"><span class="admin-user">${escapeHtml(real.user?.email || "")}</span><button class="btn btn-ghost btn-small" onclick="realSignOut()">Cerrar sesión</button></div>
     </header>
     <main class="admin-main">
       <div class="section-kicker">B²GC BROKERS · DATOS REALES</div>
-      <h2 class="admin-h2">${{ empresas: "Empresas registradas", carteras: "Carteras publicadas", operaciones: "Operaciones", analitica: "Subastas, tiempos y conversión" }[realAdminTab]}</h2>
+      <h2 class="admin-h2">${{ empresas: "Empresas registradas", revision: "Carteras por publicar", carteras: "Carteras publicadas", operaciones: "Operaciones", analitica: "Subastas, tiempos y conversión" }[realAdminTab]}</h2>
       ${err ? `<div class="offer-alert warn"><span>${escapeHtml(friendlyError(err))}</span></div>` : ""}
       ${realAdminTab === "analitica" ? "" : `<div class="kpi-grid">
         ${kpiCard("Pendientes de revisión", count("pendiente"), "Empresas por aprobar", "up", "setRealAdminTab('empresas');setRealAdminFilter('pendiente')")}
@@ -818,13 +846,15 @@ async function renderRealAdmin() {
             <td><span class="badge ${STATUS_CLASS[c.status]}">${STATUS_LABEL[c.status]}</span></td>
             <td><button class="btn btn-ghost btn-small" onclick="openRealReview('${c.id}')">${c.status === "pendiente" ? "Revisar" : "Ver"}</button></td>
           </tr>`).join("")}</tbody></table></div>` : `<div class="page-placeholder" style="margin:22px"><strong>No hay empresas en esta vista</strong><span>Cuando una empresa se registre aparecerá aquí.</span></div>`}</div>` : ""}
+      ${realAdminTab === "revision" ? renderRealReviewQueue(P) : ""}
+      ${realAdminTab === "carteras" ? renderRealSilentReport(P, B) : ""}
       ${realAdminTab === "carteras" ? `
         <div class="card">${P.length ? `<div class="table-wrap"><table><thead><tr><th>Cartera</th><th>Vendedor</th><th>Nominal</th><th>Tarifa</th><th>Ofertas</th><th>Más alta</th><th>Ventana</th><th>Estado</th></tr></thead><tbody>
           ${P.map(p => { const pb = B.filter(b => b.portfolio_id === p.id); const top = pb.filter(b => b.status !== "rechazada").sort((a, b) => b.percent - a.percent)[0]; return `<tr>
             <td><strong>${p.code}</strong><br><small style="color:var(--muted-2)">${escapeHtml(p.title)} · ${escapeHtml(p.type)}</small></td>
             <td>${escapeHtml(p.seller_name)}</td><td>${fmtM(Number(p.nominal))}</td><td>${p.reserve_percent}%</td>
             <td>${pb.length}</td><td>${top ? `${top.percent}% · ${escapeHtml(top.buyer_name)}` : "—"}</td>
-            <td><small>${new Date(p.starts_at).toLocaleString("es-CO")}<br>${new Date(p.ends_at).toLocaleString("es-CO")}</small></td>
+            <td><small>${p.starts_at ? `${new Date(p.starts_at).toLocaleString("es-CO")}<br>${new Date(p.ends_at).toLocaleString("es-CO")}` : "Por programar"}</small></td>
             <td><span class="badge">${p.status}</span></td></tr>`; }).join("")}</tbody></table></div>` : `<div class="page-placeholder" style="margin:22px"><strong>Aún no hay carteras publicadas</strong></div>`}</div>` : ""}
       ${realAdminTab === "operaciones" ? `
         ${appState.operations.length ? `<div class="op-list">${appState.operations.map(opCard).join("")}</div>` : `<div class="card"><div class="page-placeholder" style="margin:22px"><strong>Aún no hay operaciones</strong><span>Aparecerán cuando una entidad vendedora adjudique una oferta.</span></div></div>`}` : ""}
@@ -889,7 +919,7 @@ async function realReview(id, status) {
    ========================================================= */
 function realAnalyticsData(P, B, O, C) {
   const now = Date.now();
-  const active = P.filter(p => p.status !== "cancelada");
+  const active = P.filter(p => !["cancelada", "revision"].includes(p.status));
   const opsLive = O.filter(o => o.status !== "cancelada");
   const won = p => p.status === "adjudicada" || p.status === "vendida";
   const finished = active.filter(p => won(p) || Date.parse(p.ends_at) <= now);
@@ -1048,3 +1078,270 @@ document.addEventListener("DOMContentLoaded", async () => {
   const { data } = await sb.auth.getSession();
   if (data?.session?.user) afterRealLogin(data.session.user);
 });
+
+
+/* =========================================================
+   REVISIÓN DE DICIEMBRE EN EL MODO REAL
+   Publicación con revisión de B²GC, casas de cobranza aprobadas
+   (NDA, LOI y póliza) y avisos compartidos entre computadores.
+   ========================================================= */
+real.portfolios = {};      // referencia → fila de Supabase
+real.participations = [];  // solicitudes para ofertar que ve esta empresa
+real.notifs = [];
+
+function realParams(p) {
+  const d = p.details || {};
+  return d.offeror || d.state || d.cutDate ? { offeror: d.offeror, state: d.state, cutDate: d.cutDate, currency: d.currency } : null;
+}
+
+const realNotif = n => ({ id: n.id, to: n.to_admin ? "admin" : appState.company, text: n.text, link: n.link, key: n.key, at: Date.parse(n.created_at), read: n.read });
+
+/* Solicitudes para ofertar y avisos de la empresa (si las tablas aún no existen, quedan vacíos) */
+async function loadRealExtras() {
+  const codeOf = Object.fromEntries(Object.entries(real.uuidByCode).map(([code, id]) => [id, code]));
+  const [parts, notifs] = await Promise.all([
+    sb.from("participations").select("*"),
+    sb.from("notifications").select("*").order("created_at", { ascending: false }).limit(100)
+  ]);
+  real.participations = (parts.data || []).map(r => ({ ...r, lotId: codeOf[r.portfolio_id] })).filter(r => r.lotId);
+  const before = new Set(real.notifs.map(n => n.id));
+  real.notifs = (notifs.data || []).map(realNotif);
+  const fresh = real.notifs.filter(n => !n.read && !before.has(n.id));
+  if (before.size && fresh.length) showToast(fresh[0].text);
+  if (typeof renderBell === "function") renderBell();
+}
+
+/* ----- Avisos ----- */
+function realSendNotif(to, text, link, key) {
+  if (!sb || !to) return;
+  sb.rpc("notify_company", { p_to: to, p_text: text, p_link: link || null, p_key: key || null })
+    .then(({ error }) => { if (error) console.warn("No se envió el aviso.", error.message); });
+}
+
+function realMarkRead(ids) {
+  if (!ids.length) return;
+  real.notifs.forEach(n => { if (ids.includes(n.id)) n.read = true; });
+  sb.rpc("mark_notifications_read", { p_ids: ids }).then(({ error }) => { if (error) console.warn(error.message); });
+}
+
+/* ----- Publicar: la cartera va a revisión de B²GC ----- */
+async function realSubmitPublish(params, modality, reserve, notes) {
+  const btn = $("#pb-submit");
+  btn.disabled = true; btn.textContent = "Enviando…";
+  const s = pubDraft.base.summary;
+  const history = [{ at: Date.now(), by: appState.company, text: "Cartera subida a la plataforma y enviada a revisión." }];
+  const p = await rpcOrToast("submit_portfolio", {
+    p_title: `Cartera de ${s.type.toLowerCase()}`, p_type: s.type, p_modality: modality,
+    p_nominal: Math.max(0.1, Math.round(s.nominal * 10) / 10), p_debtors: s.debtors || s.obligations, p_obligations: s.obligations, p_reserve: reserve,
+    p_description: [...describePortfolio(s, params), ...(notes ? [notes] : [])].join("\n"),
+    p_details: { ...params, history },
+    p_composition: { ...(s.heat || {}), types: s.types.map(t => [t.type, t.obligations, t.value]), mora: s.mora, cities: s.cities.slice(0, 8), ranges: s.ranges, perClient: s.perClient }
+  });
+  if (!p) { btn.disabled = false; btn.textContent = "Enviar a revisión de B²GC"; return; }
+  btn.textContent = "Subiendo documentos…";
+  const docs = [];
+  let failed = 0;
+  const up = async (key, label, file) => {
+    const path = `${p.id}/dr-${key}-${safeName(file.name)}`;
+    try { await uploadTo("portfolio-docs", path, file, true); docs.push({ key, label, name: file.name, size: file.size, path, at: Date.now() }); }
+    catch (e) { failed++; console.warn(e); }
+  };
+  await up("base", "Base de datos en Excel", pubDraft.base.file);
+  for (const d of DR_DOCS) if (!d.fromBase && pubDraft.docs[d.key]) await up(d.key, d.label, pubDraft.docs[d.key]);
+  if (!pubDraft.docs.cc && real.company.docs?.cc) docs.push({ key: "cc", label: "Cédula del representante legal", name: "Cédula del registro", fromProfile: true, companyPath: real.company.docs.cc.path, at: Date.now() });
+  await sb.rpc("update_portfolio", { p_portfolio: p.id, p_title: null, p_modality: null, p_reserve: null, p_description: null, p_details: { docs } });
+  notify("admin", `${appState.company} envió ${p.code} a revisión.`, null, `revision:${p.code}`);
+  await loadRealData();
+  showToast(`${p.code} enviada a revisión. B²GC Brokers la validará y fijará la fecha de la subasta.${failed ? ` ${failed} documento(s) no se subieron: súbelos desde "Corregir o eliminar".` : ""}`);
+  navigate(null, "cartera");
+}
+
+/* La misma forma que usan las pantallas de corrección y publicación */
+function realPortfolioView(code) {
+  const p = real.portfolios[code];
+  if (!p) return null;
+  return {
+    id: code, uuid: p.id, stage: p.status === "revision" ? "revision" : "publicada", status: p.status, vendedor: p.seller_name,
+    title: p.title, type: p.type, modality: p.modality, reserve: Number(p.reserve_percent), nominal: Number(p.nominal),
+    params: realParams(p) || {}, docs: p.details?.docs || [], history: p.details?.history || []
+  };
+}
+
+async function realSaveDetails(p, extra, logText, by) {
+  const history = [...(p.history || []), { at: Date.now(), by, text: logText }];
+  const res = await rpcOrToast("update_portfolio", { p_portfolio: p.uuid, p_title: null, p_description: null, p_modality: null, p_reserve: null, ...extra.args, p_details: { ...(extra.details || {}), history } });
+  return res;
+}
+
+async function realSavePortfolioEdit(id, asAdmin) {
+  const p = realPortfolioView(id);
+  if (!p) return;
+  const v = s => ($(s)?.value || "").trim();
+  const next = { offeror: v("#pe-offeror"), state: v("#pe-state"), cutDate: v("#pe-cut"), currency: v("#pe-currency") };
+  const modality = v("#pe-modality"), reserve = Number(v("#pe-reserve"));
+  if (!(reserve >= 0 && reserve <= 100)) { showToast("El precio mínimo debe estar entre 0% y 100%."); return; }
+  const labels = { offeror: "quién ofrece", state: "estado", cutDate: "fecha de corte", currency: "moneda" };
+  const changes = Object.keys(next).filter(k => (p.params?.[k] || "") !== next[k]).map(k => `${labels[k]}: ${p.params?.[k] || "—"} → ${next[k]}`);
+  if (modality !== p.modality) changes.push(`tipo de subasta: ${p.modality} → ${modality}`);
+  if (reserve !== p.reserve) changes.push(`precio mínimo: ${p.reserve}% → ${reserve}%`);
+  if (!changes.length) { showToast("No hay cambios por guardar."); return; }
+  const by = asAdmin ? "B²GC Brokers" : appState.company;
+  if (!await realSaveDetails(p, { args: { p_modality: modality, p_reserve: reserve }, details: next }, `Corrección: ${changes.join("; ")}.`, by)) return;
+  if (asAdmin) notify(p.vendedor, `B²GC Brokers corrigió ${id}: ${changes.join("; ")}.`, { page: "cartera" });
+  $("#pub-modal")?.remove();
+  showToast("Cambios guardados.");
+  asAdmin ? renderRealAdmin() : (await loadRealData(), rerenderCurrent());
+}
+
+async function realReplacePortfolioDoc(id, key, input, asAdmin) {
+  const p = realPortfolioView(id);
+  const file = input.files?.[0];
+  if (!p || !file) return;
+  const d = DR_DOCS.find(x => x.key === key);
+  const path = `${p.uuid}/dr-${key}-${safeName(file.name)}`;
+  try { await uploadTo("portfolio-docs", path, file, true); } catch (e) { showToast(friendlyError(e)); return; }
+  const docs = [...p.docs.filter(x => x.key !== key), { key, label: d.label, name: file.name, size: file.size, path, at: Date.now() }];
+  if (!await realSaveDetails(p, { args: {}, details: { docs } }, `Documento ${d.label}: ${file.name}.`, asAdmin ? "B²GC Brokers" : appState.company)) return;
+  if (asAdmin) await renderRealAdmin(); else await loadRealData();
+  openPortfolioEdit(id, asAdmin);
+  showToast("Documento actualizado.");
+}
+
+async function realDeletePortfolio(id, asAdmin) {
+  const p = realPortfolioView(id);
+  if (!p) return;
+  if (!asAdmin && p.stage !== "revision") { showToast("La cartera ya fue publicada: no se puede eliminar."); return; }
+  if (!confirm(`¿Eliminar ${id}?\n\nSe retira de la plataforma. El registro queda en el historial de B²GC Brokers.`)) return;
+  if (!await rpcOrToast("delete_portfolio", { p_portfolio: p.uuid })) return;
+  if (asAdmin) notify(p.vendedor, `B²GC Brokers eliminó la publicación ${id}.`, { page: "cartera" });
+  else notify("admin", `${appState.company} eliminó ${id} mientras estaba en revisión.`);
+  $("#pub-modal")?.remove();
+  showToast(`${id} eliminada.`);
+  asAdmin ? renderRealAdmin() : (await loadRealData(), rerenderCurrent());
+}
+
+/* ----- B²GC: carteras por publicar ----- */
+function renderRealReviewQueue(P) {
+  const list = P.filter(p => p.status === "revision");
+  return `<div class="card">${list.length ? `<div class="table-wrap"><table><thead><tr><th>Cartera</th><th>Entidad vendedora</th><th>Nominal</th><th>Precio mínimo</th><th>Documentos</th><th>Enviada</th><th></th></tr></thead><tbody>
+    ${list.map(p => { const docs = p.details?.docs || []; const missing = DR_DOCS.filter(d => d.required && !docs.some(x => x.key === d.key)); return `<tr>
+      <td><strong>${p.code}</strong><br><small style="color:var(--muted-2)">${escapeHtml(p.title)} · ${escapeHtml(p.type)}</small></td>
+      <td>${escapeHtml(p.seller_name)}</td><td>${fmtM(Number(p.nominal))}</td><td>${p.reserve_percent}%</td>
+      <td>${docs.length}/${DR_DOCS.filter(d => d.required).length}${missing.length ? `<br><small style="color:var(--danger,#b42318)">Faltan ${missing.length}</small>` : ""}</td>
+      <td>${new Date(p.created_at).toLocaleDateString("es-CO")}</td>
+      <td><div class="decision-actions">
+        <button class="btn btn-ghost btn-small" onclick="openRealPortfolioDocs('${p.code}')">Documentos</button>
+        <button class="btn btn-ghost btn-small" onclick="openPortfolioEdit('${p.code}', true)">Corregir</button>
+        <button class="btn btn-navy btn-small" onclick="openPublishSchedule('${p.code}')">Publicar</button></div></td>
+    </tr>`; }).join("")}</tbody></table></div>`
+    : `<div class="page-placeholder" style="margin:22px"><strong>No hay carteras por publicar</strong><span>Cuando una entidad vendedora envíe una cartera a revisión aparecerá aquí.</span></div>`}</div>
+    ${realAdminNotices()}`;
+}
+
+function realAdminNotices() {
+  const list = real.notifs.filter(n => n.to === "admin").slice(0, 15);
+  if (!list.length) return "";
+  return `<div class="card" style="margin-top:18px"><div class="card-header"><div><h3>Avisos para B²GC Brokers</h3><p>Envíos a revisión, eliminaciones y casas de cobranza aprobadas que no pujaron</p></div></div>
+    <div class="op-log" style="margin:0 22px 22px">${list.map(n => `<div><small>${new Date(n.at).toLocaleString("es-CO")}</small><span>${escapeHtml(n.text)}</span></div>`).join("")}</div></div>`;
+}
+
+/* Reporte: casas de cobranza aprobadas que no pujaron en subastas cerradas */
+function renderRealSilentReport(P, B) {
+  const now = Date.now();
+  const rows = P.filter(p => p.ends_at && Date.parse(p.ends_at) <= now && p.status !== "cancelada").flatMap(p => {
+    const bidders = new Set(B.filter(b => b.portfolio_id === p.id).map(b => b.buyer_name));
+    return (real.adminParts || []).filter(r => r.portfolio_id === p.id && r.status === "aprobada" && !bidders.has(r.buyer_name)).map(r => ({ p, r }));
+  });
+  if (!rows.length) return "";
+  return `<div class="card" style="margin-bottom:18px"><div class="card-header"><div><h3>Aprobadas que no pujaron</h3><p>Casas de cobranza aprobadas para ofertar que no hicieron ninguna oferta en subastas ya cerradas</p></div></div>
+    <div class="table-wrap"><table><thead><tr><th>Cartera</th><th>Casa de cobranza</th><th>Aprobada</th><th>Cierre de la subasta</th></tr></thead><tbody>
+    ${rows.map(({ p, r }) => `<tr><td><strong>${p.code}</strong></td><td>${escapeHtml(r.buyer_name)}</td><td>${r.decided_at ? new Date(r.decided_at).toLocaleString("es-CO") : "—"}</td><td>${new Date(p.ends_at).toLocaleString("es-CO")}</td></tr>`).join("")}
+    </tbody></table></div></div>`;
+}
+
+async function openRealPortfolioDocs(code) {
+  const p = realPortfolioView(code);
+  if (!p) return;
+  $("#pub-modal")?.remove();
+  const el = document.createElement("div");
+  el.id = "pub-modal";
+  el.className = "offer-overlay";
+  el.innerHTML = `
+    <div class="offer-modal pub-modal">
+      <button class="detail-close" type="button" onclick="$('#pub-modal').remove()">×</button>
+      <div class="meta-line">${code} · ${escapeHtml(p.vendedor)}</div>
+      <h2>Documentos de la cartera</h2>
+      <ul class="dr-checklist compact">${DR_DOCS.map(d => { const doc = p.docs.find(x => x.key === d.key); return `
+        <li class="${doc ? "ok" : d.required ? "missing" : ""}"><span class="dr-mark">${doc ? "✓" : d.required ? "✕" : "○"}</span>
+          <div class="dr-text"><strong>${d.label}</strong><em>${doc ? escapeHtml(doc.name) : d.required ? "Falta" : "Opcional"}</em></div>
+          <div class="dr-actions">${doc?.path ? `<button class="btn btn-ghost btn-small" onclick="openSignedFile('portfolio-docs','${escapeHtml(doc.path)}')">Ver</button>`
+            : doc?.companyPath ? `<button class="btn btn-ghost btn-small" onclick="openSignedFile('company-docs','${escapeHtml(doc.companyPath)}')">Ver</button>` : ""}</div></li>`; }).join("")}</ul>
+      <div class="op-log"><div class="meta-line"><strong>Historial</strong></div>${p.history.slice().reverse().map(h => `<div><small>${new Date(h.at).toLocaleString("es-CO")} · ${escapeHtml(h.by || "")}</small><span>${escapeHtml(h.text)}</span></div>`).join("")}</div>
+    </div>`;
+  document.body.appendChild(el);
+}
+
+async function realPublishPortfolio(code) {
+  const p = realPortfolioView(code);
+  const start = Date.parse($("#ps-start")?.value || "");
+  if (!p || !isFinite(start)) { showToast("Elige la fecha y hora de la subasta."); return; }
+  const res = await rpcOrToast("admin_publish_portfolio", { p_portfolio: p.uuid, p_starts: new Date(start).toISOString() });
+  if (!res) return;
+  await realSaveDetails({ ...p, uuid: res.id }, { args: {} }, `Publicada. Subasta en vivo: ${new Date(start).toLocaleString("es-CO")} (1 hora).`, "B²GC Brokers");
+  notify(p.vendedor, `B²GC Brokers publicó ${code}. Subasta en vivo: ${new Date(start).toLocaleString("es-CO")}. Desde ahora la cartera no se puede modificar ni eliminar.`, { page: "cartera", lot: code });
+  $("#pub-modal")?.remove();
+  showToast(`${code} publicada. Ya la ven las casas de cobranza.`);
+  renderRealAdmin();
+}
+
+/* ----- Participación: NDA, LOI y póliza ----- */
+function realParticipation(lotId, company = appState.company) {
+  return real.participations.find(r => r.lotId === lotId && (company === appState.company ? r.buyer_company === real.company?.id : r.buyer_name === company));
+}
+
+async function realSubmitParticipation(lotId, loi, pol) {
+  const lot = lotById(lotId);
+  const btn = $("#pub-modal .btn-navy");
+  if (btn) { btn.disabled = true; btn.textContent = "Enviando…"; }
+  const dir = `${lot.uuid}/${real.company.id}`;
+  try {
+    const loiPath = await uploadTo("participation-docs", `${dir}/loi-${safeName(loi.name)}`, loi, true);
+    const polPath = await uploadTo("participation-docs", `${dir}/poliza-${safeName(pol.name)}`, pol, true);
+    const res = await rpcOrToast("request_participation", { p_portfolio: lot.uuid, p_loi_path: loiPath, p_loi_name: loi.name, p_poliza_path: polPath, p_poliza_name: pol.name });
+    if (!res) { if (btn) { btn.disabled = false; btn.textContent = "Enviar solicitud"; } return; }
+  } catch (e) { showToast(friendlyError(e)); if (btn) { btn.disabled = false; btn.textContent = "Enviar solicitud"; } return; }
+  notify(lot.vendedor, `${appState.company} pidió autorización para ofertar en ${refOf(lotId)} (NDA aceptado, LOI y póliza adjuntos).`, { page: "oportunidades" });
+  $("#pub-modal")?.remove();
+  showToast("Solicitud enviada. La entidad vendedora debe aprobarte antes de que puedas ofertar.");
+  await loadRealData();
+  rerenderCurrent();
+}
+
+async function realDecideParticipation(id, status) {
+  const r = real.participations.find(x => x.id === id);
+  if (!r || !await rpcOrToast("decide_participation", { p_id: id, p_status: status })) return;
+  notify(r.buyer_name, status === "aprobada" ? `${appState.company} te aprobó para ofertar en ${refOf(r.lotId)}.` : `${appState.company} no aprobó tu participación en ${refOf(r.lotId)}.`, { lot: r.lotId });
+  showToast(status === "aprobada" ? `${r.buyer_name} aprobada para ofertar.` : `${r.buyer_name} no fue aprobada.`);
+  await loadRealData();
+  rerenderCurrent();
+}
+
+function renderRealParticipationRequests() {
+  const mine = new Set(originatorLots.map(l => l.id));
+  const rows = real.participations.filter(r => mine.has(r.lotId));
+  return `
+    <div class="card page-card" style="margin-top:18px">
+      <h2>Solicitudes para ofertar</h2>
+      <p>Las casas de cobranza solo pueden ofertar en tus subastas después de que las apruebes.</p>
+      ${rows.length ? `<div class="table-wrap page-table"><table>
+        <thead><tr><th>Referencia del proceso</th><th>Casa de cobranza</th><th>NDA, LOI y póliza</th><th>Estado</th><th></th></tr></thead>
+        <tbody>${rows.map(r => `<tr>
+          <td><strong>${refOf(r.lotId)}</strong></td><td>${escapeHtml(r.buyer_name)}</td>
+          <td><span class="badge badge-green">NDA aceptado</span> <button class="btn-text" onclick="openSignedFile('participation-docs','${escapeHtml(r.loi_path)}')">LOI</button> · <button class="btn-text" onclick="openSignedFile('participation-docs','${escapeHtml(r.poliza_path)}')">Póliza</button></td>
+          <td><span class="badge ${r.status === "aprobada" ? "badge-green" : r.status === "rechazada" ? "badge-red" : "badge-gold"}">${{ aprobada: "Aprobada", rechazada: "No aprobada", pendiente: "Pendiente" }[r.status]}</span></td>
+          <td>${r.status === "pendiente" ? `<div class="decision-actions"><button class="btn btn-blue-soft btn-small" onclick="realDecideParticipation('${r.id}','aprobada')">Aprobar</button>
+            <button class="btn btn-danger-soft btn-small" onclick="realDecideParticipation('${r.id}','rechazada')">No aprobar</button></div>` : ""}</td>
+        </tr>`).join("")}</tbody></table></div>`
+        : `<div class="page-placeholder"><strong>Sin solicitudes por ahora</strong><span>Cuando una casa de cobranza pida participar en una de tus subastas, la apruebas aquí.</span></div>`}
+    </div>`;
+}
