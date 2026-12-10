@@ -699,7 +699,7 @@ function renderRealDashboard() {
   ];
   const types = countBy(pool, "type");
   const statuses = seller
-    ? [["En subasta", originatorLots.filter(l => !operationForLot(l.id)).length, "active"], ["En cierre", open.length, "negotiation"], ["Vendidas", closed.length, "completed"]]
+    ? sellerStatusBars()
     : [["Disponibles", buyerOpportunities.filter(l => !operationForLot(l.id)).length, "active"], ["Con oferta", new Set(appState.offers.map(o => o.lotId)).size, "negotiation"], ["Adjudicadas", ops.length, "completed"]];
   const hasStatus = statuses.some(s => s[1] > 0);
 
@@ -714,16 +714,17 @@ function renderRealDashboard() {
         <p style="color:var(--muted);font-size:13px;margin-top:5px;">${seller ? "Publica carteras, revisa ofertas y cierra con B²GC Brokers como intermediario." : "Oferta en las carteras que publican bancos, fintech y cooperativas a través de B²GC Brokers."}</p>
       </div>
       <div class="kpi-grid">${seller ? kpis.map(k => kpiCard(k[0], k[1], k[2], "up", k[3])).join("") : buyerKpiCards()}</div>
+      ${seller ? renderOriginatorCharts() : ""}
       <div class="dashboard-chart-grid">
         <div class="dashboard-chart-card dashboard-chart-large">
           ${seller
             ? `<div class="dashboard-chart-header"><div><div class="chart-kicker">SUBASTAS</div><h3>Mejor oferta vs. tu tarifa</h3><p>La línea dorada marca tu tarifa mínima.</p></div></div>${originatorLots.length ? renderReserveChart(originatorLots) : '<div class="page-placeholder"><strong>Aún no has publicado carteras</strong><span>Usa “Publicar cartera” para empezar.</span></div>'}`
             : renderBuyerProcess()}
         </div>
-        <div class="dashboard-chart-card">
-          <div class="dashboard-chart-header"><div><div class="chart-kicker">${seller ? "TU PORTAFOLIO" : "MERCADO"}</div><h3>Por tipo de cartera</h3></div><button class="chart-period" onclick="navigate(null,'${seller ? "cartera" : "mercado"}')">Ver todo</button></div>
+        ${seller ? "" : `<div class="dashboard-chart-card">
+          <div class="dashboard-chart-header"><div><div class="chart-kicker">MERCADO</div><h3>Por tipo de cartera</h3></div><button class="chart-period" onclick="navigate(null,'${seller ? "cartera" : "mercado"}')">Ver todo</button></div>
           ${types.length ? svgDonut(types, String(pool.length), "carteras", "rd") : '<div class="page-placeholder"><strong>Sin carteras todavía</strong></div>'}
-        </div>
+        </div>`}
         <div class="dashboard-chart-card">
           <div class="dashboard-chart-header"><div><div class="chart-kicker">SEGUIMIENTO</div><h3>${seller ? "Estado de tus carteras" : "Tu pipeline de compra"}</h3></div></div>
           ${hasStatus ? renderStatusBars(statuses) : '<div class="page-placeholder"><strong>Sin movimiento todavía</strong></div>'}
