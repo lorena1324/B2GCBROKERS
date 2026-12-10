@@ -151,6 +151,7 @@ function loadDemoState() {
     appState.participation = saved?.participation || {};   // casas de cobranza aprobadas por el vendedor para ofertar
     appState.autoClosed = saved?.autoClosed || {};         // subastas que la plataforma ya cerró y adjudicó sola
     appState.portfolioAudit = saved?.portfolioAudit || []; // rastro de cambios y eliminaciones de carteras
+    appState.participationDocs = saved?.participationDocs || {}; // NDA, LOI y póliza de cada solicitud
   } catch (error) {
     console.warn("No fue posible cargar el estado demo.", error);
     appState.offers = [];
@@ -163,7 +164,7 @@ function saveDemoState() {
     try { localStorage.setItem(`b2gc_real_favs_${real.user?.id}`, JSON.stringify(appState.favorites || [])); } catch { }
     return;
   }
-  localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify({ wiped: !!appState.wiped, wipedAt: appState.wipedAt || 0, offers: appState.offers, uploadedDocuments: appState.uploadedDocuments, decisions: appState.decisions, favorites: appState.favorites, views: appState.views, operations: appState.operations, demoPortfolios: appState.demoPortfolios || [], auctionEnds: appState.auctionEnds || {}, participation: appState.participation || {}, autoClosed: appState.autoClosed || {}, portfolioAudit: appState.portfolioAudit || [] }));
+  localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify({ wiped: !!appState.wiped, wipedAt: appState.wipedAt || 0, offers: appState.offers, uploadedDocuments: appState.uploadedDocuments, decisions: appState.decisions, favorites: appState.favorites, views: appState.views, operations: appState.operations, demoPortfolios: appState.demoPortfolios || [], auctionEnds: appState.auctionEnds || {}, participation: appState.participation || {}, autoClosed: appState.autoClosed || {}, portfolioAudit: appState.portfolioAudit || [], participationDocs: appState.participationDocs || {} }));
 }
 
 /* ===== Eliminar todo / Restablecer datos (solo cuentas demo) =====
@@ -445,8 +446,16 @@ async function enterApp() {
   // Las cuentas demo funcionan en este navegador; las demás son cuentas reales en Supabase
   if (!isDemoEmail(emailValue)) { realSignIn(emailValue, passwordValue); return; }
 
+  const picked = currentRole; // rol que eligió en el formulario
   const res = await authenticate(emailValue, passwordValue); // definido en admin.js
   if (res.error) { authError(res.error); return; }
+  // Una empresa entra solo con el rol con el que se registró
+  if (!res.admin && picked && res.role && picked !== res.role) {
+    authError(res.role === "vendedor"
+      ? "Tu empresa está registrada como entidad vendedora. Para comprar cartera debe registrarse como casa de cobranza."
+      : "Tu empresa está registrada como casa de cobranza. Para vender cartera debe registrarse como entidad vendedora.");
+    return;
+  }
   $("#auth-error")?.classList.add("hidden");
 
   closeAuth();
@@ -830,9 +839,10 @@ function renderOriginatorKpis() {
     || [...originatorLots].filter(l => auctionState(l.id) !== "cerrada").sort((a, b) => profileOf(a).endsAt - profileOf(b).endsAt)[0]
     || originatorLots[0];
   const stage = sellerStage(featured);
-  const views = originatorLots.map(l => ({ lot: l, ...viewsOf(l.id) }));
-  const favCount = originatorLots.reduce((s, l) => s + (profileOf(l).favs || 0), 0);
-  const commentCount = originatorLots.reduce((s, l) => s + (profileOf(l).comments || 0), 0);
+  // Después de adjudicada, una cartera ya no cuenta en visualizaciones
+  const views = active.map(l => ({ lot: l, ...viewsOf(l.id) }));
+  const favCount = active.reduce((s, l) => s + (profileOf(l).favs || 0), 0);
+  const commentCount = active.reduce((s, l) => s + (profileOf(l).comments || 0), 0);
   const soldOps = (appState.operations || []).filter(o => o.status !== "Cancelada" && originatorLots.some(l => l.id === o.lotId));
   const soldValue = soldOps.reduce((s, o) => s + o.value, 0);
   const totalViews = views.reduce((s, v) => s + v.views, 0);
@@ -928,7 +938,18 @@ function renderSellerTimeline() {
 }
 
 /* Distribución por tipo contando obligaciones, con la referencia de cada cartera */
+let donutLot = ""; // filtro de la distribución por tipo: una cartera o un tramo
+function setDonutLot(id) { donutLot = id; const box = $("#donut-box"); if (box) box.innerHTML = renderObligationsDonut(); }
+
 function renderObligationsDonut() {
+  const pool = activeSellerLots();
+  if (donutLot && !pool.some(l => l.id === donutLot)) donutLot = "";
+  const filter = pool.length > 1 ? `<div class="heat-filter"><label>Cartera o tramo
+    <select onchange="setDonutLot(this.value)"><option value="">Todas las carteras activas</option>${pool.map(l => `<option value="${l.id}" ${donutLot === l.id ? "selected" : ""}>${refOf(l.id)} · ${escapeHtml(l.title)}</option>`).join("")}</select></label></div>` : "";
+  return filter + renderObligationsDonutFor(donutLot ? pool.filter(l => l.id === donutLot) : pool);
+}
+
+function renderObligationsDonutFor(lotsShown) {
   const byType = {};
   const add = (type, n, ref) => {
     const t = byType[type] || (byType[type] = { obligations: 0, refs: [] });
@@ -936,7 +957,7 @@ function renderObligationsDonut() {
     if (!t.refs.includes(ref)) t.refs.push(ref);
   };
   // Solo carteras que siguen en comercialización (las vendidas o adjudicadas ya no cuentan)
-  activeSellerLots().forEach(l => {
+  lotsShown.forEach(l => {
     const total = Number(profileOf(l).obligations || 0);
     if (l.composition?.types?.length) l.composition.types.forEach(([type, n]) => add(type, n, refOf(l.id))); // de la base del vendedor
     else if (!appState.wiped && !l.real) composition.tipos.forEach(([type, share]) => add(type, Math.round(total * share), refOf(l.id)));
@@ -1076,7 +1097,7 @@ function renderOriginatorCharts() {
       </div>
       <div class="dashboard-chart-card">
         <div class="dashboard-chart-header"><div><h3>Distribución por tipo</h3><p>Obligaciones por tipo de cartera y de qué carteras salen</p></div><button class="chart-period" onclick="navigate(null,'cartera')">Mis carteras</button></div>
-        ${renderObligationsDonut()}
+        <div id="donut-box">${renderObligationsDonut()}</div>
       </div>
       <div class="dashboard-chart-card">
         <div class="dashboard-chart-header"><div><h3>Mapa de calor de las obligaciones</h3><p>Ciudad y altura de mora</p></div></div>
@@ -1789,6 +1810,9 @@ function renderUploadedSummary(lot, panel) {
   const p = profileOf(lot);
   const c = lot.composition;
   const nObl = Number(p.obligations || 0);
+  const nClients = (c.perClient || []).reduce((s, r) => s + r[1], 0);
+  const barsClients = rows => rows.filter(r => r[1] > 0).map(([label, n]) => `
+    <div class="report-bar-row"><span>${escapeHtml(label)}</span><div><i style="width:${nClients ? n / nClients * 100 : 0}%"></i></div><strong>${fmtN(n)} clientes · ${nClients ? Math.round(n / nClients * 100) : 0}%</strong></div>`).join("");
   const bars = (rows, unit) => rows.filter(r => r[1] > 0).map(([label, n]) => `
     <div class="report-bar-row"><span>${escapeHtml(label)}</span><div><i style="width:${nObl ? n / nObl * 100 : 0}%"></i></div><strong>${fmtN(n)} ${unit} · ${nObl ? Math.round(n / nObl * 100) : 0}%</strong></div>`).join("");
   panel.innerHTML = `
@@ -1812,7 +1836,10 @@ function renderUploadedSummary(lot, panel) {
       </tbody></table></div>
     </div>
     <div class="summary-blocks">
-      ${c.mora?.length ? `<div class="summary-block"><div class="section-kicker">RANGOS DE MORA Y CASTIGO</div><div class="report-bars">${bars(c.mora, "oblig.")}</div></div>` : ""}
+      ${c.mora?.length ? `<div class="summary-block"><div class="section-kicker">RANGOS DE MORA (0 A 360 DÍAS)</div><div class="report-bars">${bars(c.mora.slice(0, 4), "oblig.")}</div></div>
+        <div class="summary-block"><div class="section-kicker">CARTERA CASTIGADA (MÁS DE 360 DÍAS)</div><div class="report-bars">${bars(c.mora.slice(4), "oblig.") || "<p class='field-hint'>Sin obligaciones castigadas.</p>"}</div></div>` : ""}
+      ${c.ranges?.length ? `<div class="summary-block"><div class="section-kicker">OBLIGACIONES POR RANGO DE CAPITAL</div><div class="report-bars">${bars(c.ranges, "oblig.")}</div></div>` : ""}
+      ${c.perClient?.length ? `<div class="summary-block"><div class="section-kicker">OBLIGACIONES POR CLIENTE</div><div class="report-bars">${barsClients(c.perClient)}</div></div>` : ""}
       ${c.cities?.length ? `<div class="summary-block"><div class="section-kicker">UBICACIÓN GEOGRÁFICA (CIUDAD)</div><div class="report-bars">${bars(c.cities, "oblig.")}</div></div>` : ""}
     </div>
     <div class="summary-block" style="margin-top:14px"><div class="meta-line">Publicada por</div><p style="margin-top:6px;color:var(--navy);font-weight:700">${escapeHtml(lot.vendedor)} · vía B²GC Brokers</p></div>
@@ -1820,6 +1847,9 @@ function renderUploadedSummary(lot, panel) {
     <div style="margin-top:25px;display:flex;gap:10px;flex-wrap:wrap">
       <button class="btn btn-navy" onclick="makeOffer('${lot.id}')">${currentRole === "comprador" ? "Presentar oferta" : "Ver ofertas recibidas"}</button>
       <button class="btn btn-ghost" onclick="showTab('dataroom')">Data room</button>
+      ${currentRole === "vendedor" && lot.vendedor === appState.company ? (lot.stage === "revision"
+        ? `<button class="btn btn-gold" onclick="openPortfolioEdit('${lot.id}')">Gestionar operación</button>`
+        : `<span class="field-hint" style="align-self:center">Parámetros fijados al publicar: tipo de subasta ${escapeHtml(lot.modality)}, precio base ${reserveOf(lot.id)}%. Ya no se pueden modificar.</span>`) : ""}
     </div>`;
 }
 
@@ -1888,7 +1918,8 @@ function renderDetailSummary(lot) {
     </div>
 
     <div class="summary-blocks">
-    ${block("RANGOS DE MORA Y CASTIGO", bars(c.mora, p.obligations, "oblig."))}
+    ${block("RANGOS DE MORA (0 A 360 DÍAS)", bars(c.mora.slice(0, 4), p.obligations, "oblig."))}
+    ${block("CARTERA CASTIGADA (MÁS DE 360 DÍAS)", bars(c.mora.slice(4), p.obligations, "oblig."))}
     ${block("UBICACIÓN GEOGRÁFICA (CIUDAD)", bars(c.ciudades, p.obligations, "oblig."))}
     ${block("OBLIGACIONES POR RANGO DE CAPITAL", bars(c.rangos, p.obligations, "oblig."))}
     ${block("OBLIGACIONES POR CLIENTE", bars(c.obligPorCliente, debtors, "clientes"))}
@@ -1940,6 +1971,8 @@ function renderSimulator(lot) {
             </div>
           </div>
           <div class="range-labels"><span>0,1%</span><span>50%</span><span>100%</span></div>
+          <div class="simulator-label" style="margin-top:14px">O escribe el valor de la oferta (millones de pesos)</div>
+          <div class="percent-number value-number"><span>$</span><input id="offer-value-number" type="number" min="0" step="0.1" oninput="simulateFromValue('${lot.id}')"><span>M</span></div>
         </div>
 
         <div class="simulator-main-value">
@@ -2011,7 +2044,18 @@ function renderSimulator(lot) {
   updateSimulator(lot.id);
 }
 
-function updateSimulator(lotId) {
+/* El simulador también se ajusta escribiendo el valor de la oferta */
+function simulateFromValue(lotId) {
+  const lot = lotById(lotId);
+  const value = Number($("#offer-value-number")?.value);
+  if (!lot || !(value > 0)) return;
+  const percent = Math.min(100, Math.max(0.1, value / parseLotAmount(lot) * 100));
+  $("#offer-percent").value = percent.toFixed(1);
+  $("#offer-percent-number").value = percent.toFixed(1);
+  updateSimulator(lotId, true);
+}
+
+function updateSimulator(lotId, fromValue = false) {
   const lot = lots.find(item => item.id === lotId);
   if (!lot) return;
 
@@ -2037,6 +2081,8 @@ function updateSimulator(lotId) {
   const setText = (sel, text) => { const el = $(sel); if (el) el.textContent = text; };
 
   setText("#simulated-value", fmtM(offerValue));
+  const valueInput = $("#offer-value-number");
+  if (valueInput && !fromValue && document.activeElement !== valueInput) valueInput.value = offerValue.toFixed(1);
   setText("#simulated-discount", `${discountText}% por debajo del valor nominal`);
   setText("#sim-nominal", fmtM(numericValue));
   setText("#sim-discount", `${discountText}%`);

@@ -35,13 +35,13 @@ const DR_DOCS = [
   { key: "titularidad", label: "Certificación de titularidad y legitimidad para la comercialización de la cartera", hint: "Acredita que la entidad puede vender la cartera.", required: true },
   { key: "autorizacion", label: "Autorización de venta firmada", hint: "Descarga el formato, fírmalo y súbelo.", required: true, template: true },
   { key: "gestion", label: "Reporte de gestión de cobranza", hint: "Pagos, acuerdos y gestiones de los últimos meses.", required: true },
-  { key: "pagares", label: "Muestra de soportes: pagarés", hint: "Anonimizados.", required: true },
-  { key: "contratos", label: "Muestra de soportes: contratos", hint: "Anonimizados.", required: true },
+  { key: "pagares", label: "Muestra de soportes: pagarés", hint: "Anonimizados. Si son muchos, súbelos juntos en un archivo .zip.", required: true },
+  { key: "contratos", label: "Muestra de soportes: contratos", hint: "Anonimizados. Si son muchos, súbelos juntos en un archivo .zip.", required: true },
   { key: "cc", label: "Cédula del representante legal", hint: "Tomada de tu registro. Si cambió, actualízala en Mi empresa.", required: true, fromProfile: true },
   { key: "juridico", label: "Estado jurídico", hint: "Obligaciones en proceso judicial o con embargos, si las hay.", required: false }
 ];
 
-const MORA_BANDS = [["Al día", 0, 0], ["1 a 90 días", 1, 90], ["91 a 180 días", 91, 180], ["181 a 360 días", 181, 360], ["361 a 720 días", 361, 720], ["Más de 720 días (castigo)", 721, Infinity]];
+const MORA_BANDS = [["Al día (0 días)", 0, 0], ["1 a 90 días", 1, 90], ["91 a 180 días", 91, 180], ["181 a 360 días", 181, 360], ["361 a 720 días", 361, 720], ["Más de 720 días", 721, Infinity]];
 
 /* Borrador del formulario */
 let pubDraft = null;
@@ -166,7 +166,15 @@ function summarizeBase(result) {
   items.forEach(x => { const c = x.city || "Sin ciudad"; cityCount[c] = (cityCount[c] || 0) + 1; });
   const cities = Object.entries(cityCount).sort((a, b) => b[1] - a[1]);
   const fields = result.fields;
+  // Obligaciones por rango de capital (en millones) y por cliente
+  const RANGES = [["Menos de $1 M", 0, 1], ["$1 M a $5 M", 1, 5], ["$5 M a $20 M", 5, 20], ["Más de $20 M", 20, Infinity]];
+  const ranges = RANGES.map(([label, lo, hi]) => [label, items.filter(x => money(x.balance) >= lo && money(x.balance) < hi).length]);
+  const byDebtor = {};
+  items.forEach(x => { if (x.debtor) byDebtor[x.debtor] = (byDebtor[x.debtor] || 0) + 1; });
+  const counts = Object.values(byDebtor);
+  const perClient = counts.length ? [["1 obligación", counts.filter(n => n === 1).length], ["2 obligaciones", counts.filter(n => n === 2).length], ["3 obligaciones", counts.filter(n => n === 3).length], ["4 o más", counts.filter(n => n >= 4).length]] : [];
   return {
+    ranges, perClient,
     nominal: fields.nominal, debtors: fields.debtors || 0, obligations: fields.obligations, type: types[0]?.type === "Sin tipo" ? (types[1]?.type || "Otro") : (types[0]?.type || "Otro"),
     types, mora, cities, avgMora: withMora.length ? Math.round(withMora.reduce((s, x) => s + x.mora, 0) / withMora.length) : null,
     heat: typeof buildComposition === "function" ? buildComposition(items) : null
@@ -298,7 +306,7 @@ async function submitPublishDemo() {
     title: `Cartera de ${s.type.toLowerCase()}`, type: s.type, modality, nominal: s.nominal, debtors: s.debtors || s.obligations, obligations: s.obligations, reserve,
     description: [...describePortfolio(s, params), ...(notes ? [notes] : [])].join("\n"),
     params, docs,
-    composition: { ...(s.heat || {}), types: s.types.map(t => [t.type, t.obligations, t.value]), mora: s.mora, cities: s.cities.slice(0, 8) },
+    composition: { ...(s.heat || {}), types: s.types.map(t => [t.type, t.obligations, t.value]), mora: s.mora, cities: s.cities.slice(0, 8), ranges: s.ranges, perClient: s.perClient },
     history: [{ at: Date.now(), by: appState.company, text: "Cartera subida a la plataforma y enviada a revisión." }],
     startsAt: null, endsAt: null
   };
@@ -564,16 +572,78 @@ function participationStatus(lotId, company = appState.company) {
   return null;
 }
 
+/* Para participar: aceptar el NDA, subir el LOI firmado y el recibo de pago de la póliza de seriedad */
 function requestParticipation(lotId) {
   const lot = lotById(lotId);
   if (!lot) return;
+  closeOfferModal();
+  $("#pub-modal")?.remove();
+  const el = document.createElement("div");
+  el.id = "pub-modal";
+  el.className = "offer-overlay";
+  el.innerHTML = `
+    <div class="offer-modal pub-modal">
+      <button class="detail-close" type="button" onclick="$('#pub-modal').remove()">×</button>
+      <div class="meta-line">${refOf(lotId)} · ${escapeHtml(lot.title)}</div>
+      <h2>Solicitar participar en la subasta</h2>
+      <p>La entidad vendedora revisa tu solicitud y te aprueba para ofertar. Entregar estos documentos no garantiza la participación.</p>
+      <label class="consent"><input type="checkbox" id="rp-nda"><span>Acepto el acuerdo de confidencialidad (NDA) sobre la información de esta cartera.</span></label>
+      <ul class="dr-checklist compact">
+        <li><span class="dr-mark">1</span><div class="dr-text"><strong>Carta de intención (LOI) firmada *</strong><small>Descarga el formato, fírmalo y súbelo.</small><em id="rp-loi-name">Falta</em></div>
+          <div class="dr-actions"><button type="button" class="btn-text" onclick="downloadLoiTemplate('${lotId}')">Formato</button>
+          <input type="file" id="rp-loi" class="hidden-file-input" accept=".pdf,.png,.jpg,.jpeg" onchange="$('#rp-loi-name').textContent=this.files[0]?.name||'Falta'">
+          <button type="button" class="btn btn-ghost btn-small" onclick="$('#rp-loi').click()">Subir</button></div></li>
+        <li><span class="dr-mark">2</span><div class="dr-text"><strong>Recibo de pago de la póliza de seriedad de la oferta *</strong><small>Sin el recibo no puedes continuar.</small><em id="rp-pol-name">Falta</em></div>
+          <div class="dr-actions"><input type="file" id="rp-pol" class="hidden-file-input" accept=".pdf,.png,.jpg,.jpeg" onchange="$('#rp-pol-name').textContent=this.files[0]?.name||'Falta'">
+          <button type="button" class="btn btn-ghost btn-small" onclick="$('#rp-pol').click()">Subir</button></div></li>
+      </ul>
+      <div id="rp-error" class="offer-alert warn hidden" role="alert"></div>
+      <div class="offer-actions">
+        <button class="btn btn-ghost" onclick="$('#pub-modal').remove()">Cancelar</button>
+        <button class="btn btn-navy" onclick="submitParticipation('${lotId}')">Enviar solicitud</button>
+      </div>
+    </div>`;
+  document.body.appendChild(el);
+}
+
+function downloadLoiTemplate(lotId) {
+  const text = ["CARTA DE INTENCIÓN (LOI)", "", `${appState.company} manifiesta su intención de participar en la subasta de la cartera ${refOf(lotId)}`,
+    "publicada a través de B²GC Brokers, y se compromete a ofertar de buena fe.", "", "Firma del representante legal: ____________________", "Fecha: ____________", "", "Formato de prueba generado por B²GC Brokers."].join("\n");
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = `LOI-${refOf(lotId)}.txt`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 500);
+}
+
+async function submitParticipation(lotId) {
+  const lot = lotById(lotId);
+  const err = m => { const b = $("#rp-error"); b.classList.remove("hidden"); b.innerHTML = `<strong>${escapeHtml(m)}</strong>`; };
+  const loi = $("#rp-loi")?.files?.[0], pol = $("#rp-pol")?.files?.[0];
+  if (!$("#rp-nda")?.checked) return err("Debes aceptar el acuerdo de confidencialidad (NDA).");
+  if (!loi) return err("Sube la carta de intención (LOI) firmada.");
+  if (!pol) return err("Adjunta el recibo de pago de la póliza de seriedad de la oferta.");
+  const base = `part:${lotId}:${appState.company}`;
+  try { await putFile(`${base}:loi`, loi); await putFile(`${base}:poliza`, pol); } catch { }
   appState.participation = appState.participation || {};
   appState.participation[lotId] = { ...participationOf(lotId), [appState.company]: "pendiente" };
+  appState.participationDocs = { ...(appState.participationDocs || {}), [`${lotId}|${appState.company}`]: { nda: Date.now(), loi: loi.name, poliza: pol.name } };
   saveDemoState();
-  notify(lot.vendedor, `${appState.company} pidió autorización para ofertar en ${refOf(lotId)}.`, { page: "oportunidades" });
+  notify(lot.vendedor, `${appState.company} pidió autorización para ofertar en ${refOf(lotId)} (NDA aceptado, LOI y póliza adjuntos).`, { page: "oportunidades" });
+  $("#pub-modal")?.remove();
   showToast("Solicitud enviada. La entidad vendedora debe aprobarte antes de que puedas ofertar.");
-  closeOfferModal();
-  makeOffer(lotId);
+}
+
+async function downloadParticipationDoc(lotId, company, key) {
+  let blob = null;
+  try { blob = await getFile(`part:${lotId}:${company}:${key}`); } catch { }
+  if (!blob) { showToast("El archivo no está guardado en este navegador."); return; }
+  const docs = (appState.participationDocs || {})[`${lotId}|${company}`] || {};
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = docs[key] || key;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function decideParticipation(lotId, company, status) {
@@ -594,13 +664,14 @@ function renderParticipationRequests() {
       <h2>Solicitudes para ofertar</h2>
       <p>Las casas de cobranza solo pueden ofertar en tus subastas después de que las apruebes.</p>
       ${rows.length ? `<div class="table-wrap page-table"><table>
-        <thead><tr><th>Referencia del proceso</th><th>Casa de cobranza</th><th>Estado</th><th></th></tr></thead>
-        <tbody>${rows.map(r => `<tr>
+        <thead><tr><th>Referencia del proceso</th><th>Casa de cobranza</th><th>NDA, LOI y póliza</th><th>Estado</th><th></th></tr></thead>
+        <tbody>${rows.map(r => { const d = (appState.participationDocs || {})[`${r.lot.id}|${r.company}`]; return `<tr>
           <td><strong>${refOf(r.lot.id)}</strong></td><td>${escapeHtml(r.company)}</td>
+          <td>${d ? `<span class="badge badge-green">NDA aceptado</span> <button class="btn-text" onclick="downloadParticipationDoc('${r.lot.id}','${escapeHtml(r.company)}','loi')">LOI</button> · <button class="btn-text" onclick="downloadParticipationDoc('${r.lot.id}','${escapeHtml(r.company)}','poliza')">Póliza</button>` : "—"}</td>
           <td><span class="badge ${r.status === "aprobada" ? "badge-green" : r.status === "rechazada" ? "badge-red" : "badge-gold"}">${{ aprobada: "Aprobada", rechazada: "No aprobada", pendiente: "Pendiente" }[r.status]}</span></td>
           <td>${r.status === "pendiente" ? `<div class="decision-actions"><button class="btn btn-blue-soft btn-small" onclick="decideParticipation('${r.lot.id}','${escapeHtml(r.company)}','aprobada')">Aprobar</button>
             <button class="btn btn-danger-soft btn-small" onclick="decideParticipation('${r.lot.id}','${escapeHtml(r.company)}','rechazada')">No aprobar</button></div>` : ""}</td>
-        </tr>`).join("")}</tbody></table></div>`
+        </tr>`; }).join("")}</tbody></table></div>`
         : `<div class="page-placeholder"><strong>Sin solicitudes por ahora</strong><span>Cuando una casa de cobranza pida participar en una de tus subastas, la apruebas aquí.</span></div>`}
     </div>`;
 }
@@ -641,6 +712,10 @@ function runAuctionAutomation() {
     const p = lotProfiles[lot.id];
     if (!p || !isFinite(p.endsAt) || Date.now() < p.endsAt || operationForLot(lot.id)) return;
     const best = bidsFor(lot.id).find(b => b.decision !== "Rechazada" && b.percent >= reserveOf(lot.id));
+    // Reporte para la plataforma: casas de cobranza aprobadas que no pujaron
+    const bidders = new Set(bidsFor(lot.id).map(b => b.buyer));
+    const silent = Object.entries(participationOf(lot.id)).filter(([c, st]) => st === "aprobada" && !bidders.has(c)).map(([c]) => c);
+    if (silent.length) notify("admin", `Subasta ${refOf(lot.id)} cerrada: ${silent.length} ${silent.length === 1 ? "casa de cobranza aprobada no pujó" : "casas de cobranza aprobadas no pujaron"} (${silent.join(", ")}).`, null, `silent:${lot.id}`);
     if (!best) {
       appState.autoClosed[lot.id] = "desierta";
       notify(lot.vendedor, `La subasta de ${refOf(lot.id)} cerró sin ofertas válidas (desierta).`, { lot: lot.id }, `desierta:${lot.id}`);

@@ -5470,3 +5470,44 @@ tr.clickable:hover td { background: var(--paper); }
 }
 .status-dot.pending { background: var(--muted-2); }
 .status-progress.pending span { background: linear-gradient(90deg, #d0d5dd, var(--muted-2)) !important; }
+
+/* =========================================================
+   VISTA AL 100% DE ZOOM (pantallas de 1280–1440 px y 700–800 px de alto)
+   Nada debe quedar por fuera de la pantalla.
+   ========================================================= */
+/* Ventanas emergentes: nunca más altas que la pantalla; si no caben, se desplazan por dentro */
+.overlay, .offer-overlay { overflow-y: auto; }
+.modal-wrap, .offer-modal {
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.overlay > .modal-wrap, .offer-overlay > .offer-modal { margin: auto; }
+
+/* Menú lateral: se desplaza si los enlaces no caben en la altura */
+.sidebar { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+
+/* El botón del asistente no tapa el contenido */
+#content { padding-bottom: 96px; }
+
+@media (max-height: 860px) {
+  .modal-wrap { padding: 26px 28px; }
+  .offer-modal { padding: 22px 24px; }
+  .sidebar { padding: 18px 14px; }
+  .sidebar a, #sidebar-nav a { padding-top: 8px; padding-bottom: 8px; }
+  .sidebar-market-status { display: none; }
+  .bot-fab { padding: 11px 14px 11px 11px; bottom: 16px; right: 16px; }
+}
+
+@media (max-width: 1440px) {
+  .kpi-card .value { font-size: clamp(20px, 1.9vw, 30px); }
+  .kpi-card { min-width: 0; }
+  .topbar-right { gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .table-wrap { overflow-x: auto; }
+}
+
+/* Dentro de la plataforma el asistente queda como un botón redondo para no tapar tablas */
+body:has(#app-shell:not(.hidden)) .bot-fab { width: 52px; height: 52px; padding: 0; justify-content: center; }
+body:has(#app-shell:not(.hidden)) .bot-fab .bot-fab-text { display: none; }
+body:has(#app-shell:not(.hidden)) .bot-fab::before { content: "?"; font-size: 22px; font-weight: 800; }
