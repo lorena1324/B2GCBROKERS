@@ -57,7 +57,7 @@ create table if not exists public.portfolios (
   nominal numeric(14, 1) not null check (nominal > 0),            -- millones de COP
   debtors integer not null check (debtors > 0),
   obligations integer not null check (obligations > 0),
-  reserve_percent numeric(5, 1) not null check (reserve_percent between 0.1 and 100), -- tarifa mínima, solo la ve el vendedor
+  reserve_percent numeric(5, 1) not null check (reserve_percent between 0 and 100), -- precio mínimo de venta; en la subasta es el precio base
   starts_at timestamptz not null,
   ends_at timestamptz not null,
   description text,
@@ -411,6 +411,13 @@ begin
   if now() >= p.ends_at then raise exception 'La subasta de esta cartera ya cerró.'; end if;
   if p_percent is null or p_percent < 0.1 or p_percent > 100 then raise exception 'El porcentaje debe estar entre 0,1%% y 100%%.'; end if;
   select max(percent) into best from public.bids where portfolio_id = p.id and status <> 'rechazada';
+  -- Revisión diciembre 2026: la puja debe ser >= precio base y mayor que la última
+  if p_percent < p.reserve_percent then raise exception 'Tu oferta está por debajo del precio base: % del nominal.', p.reserve_percent; end if;
+  if best is not null and p_percent <= best then raise exception 'Tu oferta debe superar la última puja: % del nominal.', best; end if;
+  -- Oferta de último minuto: el cierre se extiende 3 minutos
+  if p.ends_at - now() < interval '3 minutes' then
+    update public.portfolios set ends_at = now() + interval '3 minutes' where id = p.id;
+  end if;
   insert into public.bids (portfolio_id, buyer_company, buyer_name, percent, note, prev_best, below_last)
   values (p.id, c.id, c.name, round(p_percent, 1), nullif(trim(p_note), ''), best, best is not null and p_percent < best)
   returning * into b;
@@ -462,7 +469,8 @@ create or replace function public.advance_operation(p_operation uuid, p_step tex
   p_amount numeric, p_file text, p_accept boolean) returns public.operations
 language plpgsql security definer set search_path = public as $$
 declare
-  steps text[] := array['adjudicacion', 'firmaVendedor', 'firmaComprador', 'pago', 'confirmacionPago', 'entrega', 'recepcion'];
+  -- Revisión diciembre 2026: firma primero el comprador y después el vendedor
+  steps text[] := array['adjudicacion', 'firmaComprador', 'firmaVendedor', 'pago', 'confirmacionPago', 'entrega', 'recepcion'];
   seller_steps text[] := array['adjudicacion', 'firmaVendedor', 'confirmacionPago', 'entrega'];
   o public.operations; c public.companies; nxt text; s text;
 begin

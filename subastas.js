@@ -9,28 +9,50 @@
    ========================================================= */
 
 const HOUR = 36e5;
-const PHASES = ["Exploración", "Data room", "Oferta", "Subasta", "Adjudicación", "Cierre"];
+const MINUTE = 6e4;
 
-// Tarifa mínima (% del nominal) que fija el vendedor para cada lote — DEMO
-const lotReserve = { "LOTE-TEST-001": 80, "LOTE-TEST-002": 83, "LOTE-TEST-003": 72, "LOTE-TEST-004": 86, "LOTE-TEST-005": 78, "LOTE-TEST-006-A": 20, "LOTE-TEST-006-B": 14 };
+/* Línea de tiempo estándar del proceso, igual para la entidad vendedora y la casa de cobranza */
+const PROCESS_PHASES = [
+  { name: "Presentación de portafolio", time: "3 días",
+    seller: "Envío del formato NDA a los posibles compradores; recepción de la propuesta (presentación general, base de datos, muestra para el data room y formatos en blanco de originación de crédito); envío de la presentación de la cartera a los posibles compradores y validación final.",
+    buyer: "Aceptación y envío del NDA y validación final. Recibes la carta de invitación con la presentación de la cartera. Si falta documentación te avisamos; entregarla no garantiza la participación en la subasta." },
+  { name: "Análisis de portafolio", time: "20 días",
+    seller: "Respondes las preguntas de los compradores, moderadas previamente por la plataforma, y recibes el LOI firmado por los compradores.",
+    buyer: "Haces preguntas al asistente o al correo interno de la entidad vendedora (moderado por la plataforma) y consultas el data room y los formatos en blanco de originación de crédito." },
+  { name: "Registro de subasta", time: "2 días desde el envío de la póliza",
+    seller: "La plataforma valida a los compradores que firmaron el LOI y pagaron la póliza de seriedad de la oferta; tú apruebas a los que pueden ofertar.",
+    buyer: "Firmas el LOI y pagas la póliza de seriedad de la oferta; debes adjuntar el recibo de pago para continuar. Quedas autorizado para entrar a la subasta." },
+  { name: "Subasta", time: "1 hora",
+    seller: "Monitoreas la subasta en vivo.",
+    buyer: "Envías ofertas (cada una debe superar la anterior y el precio base) y confirmas antes de enviarlas. Si llega una oferta en los últimos minutos, el cierre se extiende." },
+  { name: "Adjudicación y cierre", time: "3 días",
+    seller: "La plataforma adjudica sola a la mejor oferta. Firmas el contrato de cesión después del comprador y confirmas la recepción del pago.",
+    buyer: "Si ganas, firmas primero el contrato de cesión, pagas la transacción y subes el comprobante." }
+];
+const PHASES = PROCESS_PHASES.map(p => p.name);
 
-// Ofertas de otros compradores — DEMO. [comprador, %, horas atrás]
+/* Una subasta en vivo dura una hora; una oferta en los últimos minutos la extiende */
+const LIVE_DURATION = HOUR;
+const EXTENSION_WINDOW = 3 * MINUTE;
+
+// Precio base (% del nominal) con el que abre la subasta; es el precio mínimo de venta del vendedor — DEMO
+const lotReserve = { "LOTE-TEST-001": 78, "LOTE-TEST-002": 15, "LOTE-TEST-003": 12, "LOTE-TEST-004": 20, "LOTE-TEST-005": 10, "LOTE-TEST-006-A": 18, "LOTE-TEST-006-B": 14 };
+
+// Ofertas de otros compradores durante la hora en vivo — DEMO. [comprador, %, minutos atrás]
+// Cada oferta supera a la anterior y al precio base, como exige la regla de la subasta.
 const seedBids = {
-  "LOTE-TEST-001": [["Cobranzas Demo Andina", 76.5, 70], ["Recaudos Demo Capital", 79.2, 52], ["Gestión de Cobro Norte Demo", 80.4, 30], ["Cobranzas Demo Andina", 81.1, 18], ["Recuperadora Demo Pacífico", 79.8, 9], ["Recaudos Demo Capital", 82, 4]],
-  "LOTE-TEST-002": [["Cobranzas Demo Andina", 84, 40], ["Gestión de Cobro Norte Demo", 82.5, 26], ["Recuperadora Demo Pacífico", 85, 12], ["Recaudos Demo Capital", 83.2, 5]],
-  "LOTE-TEST-003": [["Recaudos Demo Capital", 70.5, 33], ["Cobranzas Demo Andina", 74, 20], ["Gestión de Cobro Norte Demo", 71.8, 6]],
-  "LOTE-TEST-004": [["Recuperadora Demo Pacífico", 87.1, 15], ["Cobranzas Demo Andina", 88, 7]],
-  "LOTE-TEST-006-A": [["Recaudos Demo Capital", 19.5, 20], ["Gestión de Cobro Norte Demo", 21, 6]]
+  "LOTE-TEST-001": [["Cobranzas Demo Andina", 78.5, 14], ["Recaudos Demo Capital", 79.2, 12], ["Gestión de Cobro Norte Demo", 80.4, 9], ["Cobranzas Demo Andina", 81.1, 6], ["Recaudos Demo Capital", 82, 3]],
+  "LOTE-TEST-006-A": [["Recaudos Demo Capital", 19.5, 20], ["Gestión de Cobro Norte Demo", 21, 8]]
 };
 
 const demoBids = Object.entries(seedBids).flatMap(([lotId, rows]) =>
-  rows.map(([buyer, percent, hoursAgo], i) => ({
-    id: `PUJA-${lotId.slice(-3)}-${i + 1}`, lotId, buyer, percent, at: Date.now() - hoursAgo * HOUR, demo: true
+  rows.map(([buyer, percent, minutesAgo], i) => ({
+    id: `PUJA-${lotId.slice(-3)}-${i + 1}`, lotId, buyer, percent, at: Date.now() - minutesAgo * MINUTE, demo: true
   })));
 
 // Procesos del comprador que no salen de sus ofertas — DEMO
 const processDemo = {
-  "LOTE-HIST-018": { phase: 6, title: "Cartera de consumo" },
+  "LOTE-HIST-018": { phase: 5, title: "Cartera de consumo" },
   "LOTE-TEST-003": { phase: 2 },
   "LOTE-TEST-005": { phase: 1 }
 };
@@ -39,10 +61,12 @@ const processDemo = {
 const lotById = id => lots.find(l => l.id === id);
 const reserveOf = lotId => lotReserve[lotId] ?? 80;
 
+/* revision: B²GC aún la valida · proxima: publicada, esperando su hora en vivo · vivo · cerrada */
 function auctionState(lotId) {
   if (typeof operationForLot === "function" && operationForLot(lotId)) return "cerrada"; // ya adjudicada
   const p = lotProfiles[lotId];
   if (!p) return "cerrada";
+  if (p.stage === "revision") return "revision";
   const now = Date.now();
   if (now < p.startsAt) return "proxima";
   return now >= p.endsAt ? "cerrada" : "vivo";
@@ -51,7 +75,7 @@ function auctionState(lotId) {
 /* Todas las ofertas del lote, de la más alta a la más baja.
    belowLast: la oferta quedó por debajo de la más alta que existía cuando se hizo. */
 function bidsFor(lotId) {
-  const own = (appState.offers || []).filter(o => o.lotId === lotId).map(o => ({ ...o, at: o.at || 0, own: true }));
+  const own = (appState.offers || []).filter(o => o.lotId === lotId).map(o => ({ ...o, at: o.at || 0, own: o.buyer === appState.company }));
   const chronological = [...demoBids.filter(b => b.lotId === lotId), ...own].sort((a, b) => a.at - b.at);
   let best = 0;
   const enriched = chronological.map(b => {
@@ -68,10 +92,8 @@ function bidsFor(lotId) {
 const topBid = lotId => bidsFor(lotId).find(b => b.decision !== "Rechazada") || null;
 const bidderCount = lotId => new Set(bidsFor(lotId).map(b => b.buyer)).size;
 const popularity = lot => bidsFor(lot.id).length * 10 + profileOf(lot).favs * 2 + profileOf(lot).likes;
-const topSellerId = () => {
-  const top = [...lots].sort((a, b) => popularity(b) - popularity(a))[0];
-  return top && popularity(top) > 0 ? top.id : undefined; // sin actividad no hay "más vendida"
-};
+// Una cartera se vende una sola vez: ya no se destaca ninguna como "la más vendida"
+const topSellerId = () => undefined;
 
 function endKey(lot) {
   const st = auctionState(lot.id);
@@ -92,11 +114,19 @@ function anonymizer(lotId) {
 function cdHtml(lotId, cls = "") {
   const op = typeof operationForLot === "function" && operationForLot(lotId);
   if (op) return `<span class="cd ${cls}">${op.status === "Cerrada" ? "Vendida" : "Adjudicada"}</span>`;
+  if (auctionState(lotId) === "revision") return `<span class="cd ${cls}">Por publicar</span>`;
   const kind = auctionState(lotId) === "proxima" ? "inicio" : "cierre";
   return `<span class="cd ${cls}" data-cd="${lotId}|${kind}">—</span>`;
 }
 
-const cdLabel = lotId => ({ proxima: "Inicia en", vivo: "Cierra en", cerrada: "Subasta" })[auctionState(lotId)];
+const cdLabel = lotId => ({ revision: "B²GC la está revisando", proxima: "En vivo en", vivo: "Cierra en", cerrada: "Subasta" })[auctionState(lotId)];
+
+/* Fecha y hora en que la subasta sale en vivo: hora/día/mes/año */
+const fmtStart = lotId => {
+  const p = lotProfiles[lotId];
+  if (!p || !isFinite(p.startsAt)) return "Por definir";
+  return new Date(p.startsAt).toLocaleString("es-CO", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit", year: "numeric" });
+};
 
 function favButton(lotId) {
   const on = (appState.favorites || []).includes(lotId);
@@ -161,26 +191,38 @@ function decideOffer(offerId, decision) {
 }
 
 /* ===== Banner de subasta dentro del lote ===== */
+const pctMoney = (lot, percent) => fmtM(parseLotAmount(lot) * percent / 100);
+
 function renderAuctionBanner(lot) {
   const st = auctionState(lot.id);
   const top = topBid(lot.id);
   const seller = currentRole === "vendedor";
-  const title = { vivo: "Subasta en vivo", proxima: "Subasta próxima", cerrada: "Subasta cerrada" }[st];
+  const title = { revision: "En revisión de B²GC", vivo: "Subasta en vivo", proxima: "Publicada · subasta programada", cerrada: "Subasta cerrada" }[st];
+  const bids = bidsFor(lot.id);
+  const alias = anonymizer(lot.id);
   return `
     <div class="auction-banner state-${st}">
       <div class="auction-banner-state"><span class="live-dot"></span>${title}</div>
       <div class="auction-banner-timer"><small>${cdLabel(lot.id)}</small>${cdHtml(lot.id, "big")}</div>
-      <div><small>Oferta más alta</small><strong>${top ? top.percent + "%" : "—"}</strong></div>
-      <div><small>Postores</small><strong>${bidderCount(lot.id)}</strong></div>
+      <div><small>Inicio de la subasta</small><strong>${fmtStart(lot.id)}</strong></div>
+      <div><small>Precio base</small><strong>${reserveOf(lot.id)}% <em>${pctMoney(lot, reserveOf(lot.id))}</em></strong></div>
+      <div><small>Oferta más alta</small><strong>${top ? `${top.percent}% <em>${pctMoney(lot, top.percent)}</em>` : "—"}</strong></div>
+      <div><small>Participantes</small><strong>${bidderCount(lot.id)}</strong></div>
       ${lot.tramo ? `<div><small>Tramo</small><strong>${lot.tramo}${lot.tramoCount ? ` de ${lot.tramoCount}` : ""}</strong></div>` : ""}
-      ${seller ? `<div><small>Tu tarifa</small><strong>${reserveOf(lot.id)}%</strong></div>` : ""}
-    </div>`;
+    </div>
+    ${st === "vivo" || (st === "cerrada" && bids.length) ? `
+    <div class="live-bids">
+      <div class="live-bids-head"><strong>${st === "vivo" ? "Pujas en vivo" : "Pujas de la subasta"}</strong><span>${bids.length} ${bids.length === 1 ? "puja" : "pujas"} · ${bidderCount(lot.id)} participantes</span></div>
+      ${bids.length ? `<ol>${bids.slice().sort((a, b) => b.at - a.at).slice(0, 8).map(b => `
+        <li class="${b.own ? "own" : ""}"><span>${seller ? escapeHtml(b.buyer) : b.own ? "Tú" : alias(b.buyer)}</span><strong>${b.percent}%</strong><em>${pctMoney(lot, b.percent)}</em><small>${fmtWhen(b)}</small></li>`).join("")}</ol>`
+        : `<p>Aún no hay pujas. La primera debe ser igual o mayor al precio base.</p>`}
+    </div>` : ""}`;
 }
 
 /* ===== Filtros: botón "Filtrar" (y la dona del dashboard, que filtra por tipo) ===== */
 let typeFilter = null, modalityFilter = null, stateFilter = null;
 let filterPanelOpen = false;
-const STATE_LABEL = { vivo: "En vivo", proxima: "Por abrir", cerrada: "Cerradas" };
+const STATE_LABEL = { proxima: "Publicadas", vivo: "En vivo", cerrada: "Cerradas" };
 
 const passesFilters = l => (!typeFilter || l.type === typeFilter)
   && (!modalityFilter || l.modality === modalityFilter)
@@ -286,7 +328,8 @@ function renderMarketPage(title, description) {
     valor: (a, b) => parseLotAmount(b) - parseLotAmount(a),
     favoritas: (a, b) => popularity(b) - popularity(a)
   };
-  let items = buyerOpportunities.filter(passesFilters);
+  // Las carteras ya adjudicadas no se muestran en el mercado
+  let items = buyerOpportunities.filter(l => passesFilters(l) && !operationForLot(l.id));
   if (marketSort === "favoritas") items = items.filter(l => fav.has(l.id));
   items.sort((a, b) => (fav.has(b.id) - fav.has(a.id)) || sorters[marketSort](a, b));
 
@@ -299,7 +342,7 @@ function renderMarketPage(title, description) {
       <p>${description} Tus favoritas (★) siempre aparecen arriba.</p>
       ${spotlightCards(buyerOpportunities)}
       ${renderFilterBar(buyerOpportunities)}
-      <div class="sort-chips">${chip("populares", "Más vendidas")}${chip("vence", "Vencen primero")}${chip("valor", "Mayor valor")}${chip("favoritas", `Favoritas (${fav.size})`)}</div>
+      <div class="sort-chips">${chip("populares", "Más activas")}${chip("vence", "Vencen primero")}${chip("valor", "Mayor valor")}${chip("favoritas", `Favoritas (${fav.size})`)}</div>
       ${items.length ? `<div class="test-lot-grid market-grid">${items.map(lot => {
         const top = topBid(lot.id);
         return `
@@ -334,25 +377,31 @@ function auctionCard(lot, seller) {
   const p = profileOf(lot);
   const elapsed = Math.min(100, Math.max(0, (Date.now() - p.startsAt) / (p.endsAt - p.startsAt) * 100));
   const top = topBid(lot.id);
-  const reserve = reserveOf(lot.id);
-  const stateLabel = { vivo: "<i></i> En vivo", proxima: "Próxima", cerrada: "Cerrada" }[st];
+  const op = typeof operationForLot === "function" && operationForLot(lot.id);
+  const mineOp = op && isMyOp(op);
+  const myBid = !seller && bidsFor(lot.id).find(b => b.own);
+  const winning = myBid && top && top.own;
+  const stateLabel = { vivo: "<i></i> En vivo", proxima: "Publicada", cerrada: "Cerrada", revision: "En revisión" }[st];
   return `
     <article class="auction-card state-${st} clickable" role="button" tabindex="0" onclick="openDetail('${lot.id}')">
       <div class="auction-card-head"><span class="state-chip ${st}">${stateLabel}</span>${seller ? "" : favButton(lot.id)}</div>
       <div class="lot-number">${refOf(lot.id)}</div>
       ${tramoChip(lot)}
+      ${myBid && st === "vivo" ? `<span class="chip ${winning ? "chip-ok" : "chip-warn"}">${winning ? "Vas ganando" : "Te superaron"}</span>` : ""}
       <h3>${lot.title}</h3>
       <span class="auction-sub">${lot.type} · ${lot.modality} · ${lot.amount}</span>
       <div class="auction-timer"><small>${cdLabel(lot.id)}</small>${cdHtml(lot.id, "big")}</div>
       <div class="auction-progress"><span style="width:${elapsed}%"></span></div>
       <div class="auction-progress-labels"><span>${fmtDate(p.startsAt)}</span><span>${fmtDate(p.endsAt)}</span></div>
       <div class="market-card-stats">
-        <div><small>Más alta</small><b>${top ? top.percent + "%" : "—"}</b></div>
-        <div><small>Postores</small><b>${bidderCount(lot.id)}</b></div>
-        ${seller ? `<div><small>Tarifa</small><b>${reserve}%</b></div>` : `<div><small>Ofertas</small><b>${bidsFor(lot.id).length}</b></div>`}
+        <div><small>Más alta</small><b>${top ? top.percent + "%" : "—"}</b>${top ? `<em>${pctMoney(lot, top.percent)}</em>` : ""}</div>
+        <div><small>Participantes</small><b>${bidderCount(lot.id)}</b></div>
+        <div><small>Precio base</small><b>${reserveOf(lot.id)}%</b></div>
       </div>
-      ${seller && top ? `<div style="margin-top:10px">${reserveBadge(top.percent, reserve, true)}</div>` : ""}
-      <button class="btn btn-navy btn-small" onclick="event.stopPropagation();openDetail('${lot.id}')">${seller ? "Ver subasta" : "Entrar a la subasta"}</button>
+      <div class="auction-card-actions">
+        <button class="btn btn-navy btn-small" onclick="event.stopPropagation();openDetail('${lot.id}')">${seller ? "Ver subasta" : st === "vivo" ? "Entrar a la subasta" : "Ver cartera"}</button>
+        ${mineOp ? `<button class="btn btn-gold btn-small" onclick="event.stopPropagation();navigate(null,'cierre');openOperation('${op.id}')">Ir al cierre</button>` : ""}
+      </div>
     </article>`;
 }
 
@@ -361,40 +410,80 @@ function renderAuctionsPage() {
   const pool = seller ? originatorLots : buyerOpportunities;
   const fav = new Set(appState.favorites || []);
   const byFavThenEnd = (a, b) => (seller ? 0 : fav.has(b.id) - fav.has(a.id)) || endKey(a) - endKey(b);
-  const groups = [
-    ["vivo", "En vivo", "Ordenadas por la que cierra primero"],
-    ["proxima", "Próximas", "Aún no abren; puedes revisarlas y marcarlas"],
-    ["cerrada", "Cerradas", "Subastas finalizadas"]
-  ].map(([st, title, sub]) => ({ title, sub, items: pool.filter(l => auctionState(l.id) === st && passesFilters(l)).sort(byFavThenEnd) }))
-    .filter(g => g.items.length);
+  // Solo se muestran las subastas en vivo (una hora); las demás carteras están publicadas
+  const live = pool.filter(l => auctionState(l.id) === "vivo" && passesFilters(l)).sort(byFavThenEnd);
+  const closedMine = seller ? pool.filter(l => auctionState(l.id) === "cerrada" && operationForLot(l.id) && passesFilters(l)) : [];
+  const nextUp = pool.filter(l => auctionState(l.id) === "proxima").sort((a, b) => profileOf(a).startsAt - profileOf(b).startsAt)[0];
 
   return `
     <div class="card page-card">
       <div class="section-kicker">${seller ? "TUS SUBASTAS" : "SUBASTAS"}</div>
-      <h2>Carteras en subasta</h2>
-      <p>${seller ? "Sigue el tiempo, las ofertas y si superan tu tarifa en cada una de tus carteras." : "Entra a la subasta, revisa el tiempo restante y oferta. Tus favoritas aparecen primero."}</p>
-      ${seller ? "" : spotlightCards(pool)}
-      ${renderFilterBar(pool)}
-      ${!groups.length && activeFilterCount() ? noMatches("subasta") : ""}
+      <h2>Carteras en subasta · <span class="live-title"><i></i>En vivo</span></h2>
+      <p>${seller ? "Cada subasta está en vivo durante una hora, más el tiempo adicional si llega una oferta de último minuto. El resto del tiempo tus carteras están publicadas." : "Entra a la subasta mientras está en vivo (una hora, más el tiempo adicional por ofertas de último minuto). Tus favoritas aparecen primero."}</p>
+      ${renderFilterBar(pool, false)}
       ${!pool.length ? emptyState("Aún no hay subastas", seller ? "Publica una cartera para abrir tu primera subasta." : NO_LOTS_BUYER, seller ? publishAction() : "") : ""}
-      ${groups.map(g => `
-        <div class="auction-group-head"><h3>${g.title}</h3><span>${g.items.length} · ${g.sub}</span></div>
-        <div class="auction-grid">${g.items.map(l => auctionCard(l, seller)).join("")}</div>`).join("")}
+      ${pool.length && !live.length ? `<div class="page-placeholder"><strong>No hay subastas en vivo en este momento</strong>
+        <span>${nextUp ? `La próxima sale en vivo el ${fmtStart(nextUp.id)} (${refOf(nextUp.id)}).` : "Cuando B²GC programe una subasta aparecerá aquí."}</span></div>` : ""}
+      ${live.length ? `<div class="auction-grid">${live.map(l => auctionCard(l, seller)).join("")}</div>` : ""}
+      ${closedMine.length ? `<div class="auction-group-head"><h3>Cerradas y adjudicadas</h3><span>${closedMine.length} · continúa el cierre</span></div>
+        <div class="auction-grid">${closedMine.map(l => auctionCard(l, seller)).join("")}</div>` : ""}
+      ${seller ? "" : renderParticipationHistory()}
     </div>`;
+}
+
+/* ===== Histórico de participación del comprador ===== */
+let participationFilter = "todas";
+function setParticipationFilter(f) { participationFilter = f; rerenderCurrent(); }
+
+function participationRows() {
+  return [...new Set(myOffers().map(o => o.lotId))].map(lotById).filter(Boolean).map(lot => {
+    const bids = bidsFor(lot.id);
+    const mine = bids.filter(b => b.own).sort((a, b) => b.at - a.at);
+    const st = auctionState(lot.id);
+    const op = typeof operationForLot === "function" && operationForLot(lot.id);
+    const won = op && op.buyer === appState.company;
+    const result = st === "vivo" ? (bids[0]?.own ? "Vas ganando" : "Te superaron") : op ? (won ? "Ganaste" : "No ganaste") : st === "cerrada" ? "Cerrada" : "Publicada";
+    return { lot, st, last: mine[0], best: mine.reduce((m, b) => Math.max(m, b.percent), 0), result, won, op };
+  });
+}
+
+function renderParticipationHistory() {
+  const rows = participationRows();
+  const filtered = rows.filter(r => participationFilter === "todas" || (participationFilter === "activas" ? r.st === "vivo" : participationFilter === "ganadas" ? r.won : r.st === "cerrada" && !r.won));
+  const btn = (k, l) => `<button type="button" class="${participationFilter === k ? "active" : ""}" onclick="setParticipationFilter('${k}')">${l}</button>`;
+  return `
+    <div class="auction-group-head" style="margin-top:28px"><h3>Tu participación</h3><span>Subastas en las que participas y en las que participaste</span></div>
+    ${rows.length ? `<div class="sort-chips">${btn("todas", `Todas (${rows.length})`)}${btn("activas", "En vivo")}${btn("ganadas", "Ganadas")}${btn("perdidas", "No ganadas")}</div>
+    <div class="table-wrap page-table"><table>
+      <thead><tr><th>Referencia del proceso</th><th>Cartera</th><th>Estado</th><th>Tu última puja</th><th>Tu mejor puja</th><th>Resultado</th><th></th></tr></thead>
+      <tbody>${filtered.map(r => `<tr class="clickable" onclick="openDetail('${r.lot.id}')">
+        <td><strong>${refOf(r.lot.id)}</strong></td><td>${escapeHtml(r.lot.title)}</td>
+        <td><span class="state-chip ${r.st}">${AUCTION_STATE_LABEL[r.st]}</span></td>
+        <td>${r.last ? `${r.last.percent}% · ${pctMoney(r.lot, r.last.percent)}` : "—"}</td>
+        <td>${r.best ? `${r.best}%` : "—"}</td>
+        <td><span class="badge ${r.won || r.result === "Vas ganando" ? "badge-green" : r.result === "Publicada" ? "badge-blue" : "badge-red"}">${r.result}</span></td>
+        <td>${r.won ? `<button class="btn btn-gold btn-small" onclick="event.stopPropagation();navigate(null,'cierre');openOperation('${r.op.id}')">Ir al cierre</button>` : ""}</td>
+      </tr>`).join("") || `<tr><td colspan="7">Ninguna subasta cumple el filtro.</td></tr>`}</tbody>
+    </table></div>` : `<div class="page-placeholder"><strong>Aún no participas en subastas</strong><span>Cuando ofertes, aquí verás tu última puja y si ganaste.</span></div>`}`;
 }
 
 /* ===== Línea del proceso del comprador (reemplaza "Valor de oportunidades") ===== */
 function buyerProcesses() {
   const map = {};
-  Object.entries(processDemo).forEach(([id, v]) => { map[id] = { ...v }; });
+  if (appState.realMode || appState.company === demoAccounts.comprador.company) Object.entries(processDemo).forEach(([id, v]) => { map[id] = { ...v }; });
   (appState.favorites || []).forEach(id => { map[id] = { ...map[id], phase: Math.max(map[id]?.phase || 0, 1) }; });
-  (appState.offers || []).forEach(o => {
-    const d = appState.decisions?.[o.id];
-    const phase = d === "Aceptada" ? 5 : auctionState(o.lotId) === "vivo" ? 4 : 3;
-    map[o.lotId] = { ...map[o.lotId], phase: Math.max(map[o.lotId]?.phase || 0, phase) };
+  // Fases estándar: 1 Presentación · 2 Análisis · 3 Registro de subasta · 4 Subasta · 5 Adjudicación y cierre
+  Object.entries(appState.participation || {}).forEach(([lotId, byCompany]) => {
+    const st = byCompany[appState.company];
+    if (!st || !lotById(lotId)) return;
+    const phase = st === "aprobada" ? 3 : 2;
+    map[lotId] = { ...map[lotId], phase: Math.max(map[lotId]?.phase || 0, phase) };
+  });
+  myOffers().forEach(o => {
+    map[o.lotId] = { ...map[o.lotId], phase: Math.max(map[o.lotId]?.phase || 0, 4) };
   });
   (appState.operations || []).filter(op => op.status !== "Cancelada" && op.buyer === appState.company).forEach(op => {
-    const phase = op.status === "Cerrada" || op.steps.firmaComprador ? 6 : 5;
+    const phase = 5;
     map[op.lotId] = { ...map[op.lotId], phase: Math.max(map[op.lotId]?.phase || 0, phase) };
   });
   return Object.entries(map)
@@ -408,7 +497,7 @@ function renderBuyerProcess() {
   const last = PHASES.length - 1;
   return `
     <div class="dashboard-chart-header">
-      <div><div class="chart-kicker">TU PROCESO</div><h3>¿En qué fase vas?</h3>
+      <div><div class="chart-kicker">TU PROCESO</div><h3>¿En qué fase vas?</h3>${phaseGuide("buyer")}
         <p>${lead ? `Tu proceso más avanzado: <strong>${refOf(lead.id)}</strong> · fase ${lead.phase} de ${PHASES.length} (${PHASES[lead.phase - 1]})` : "Marca una cartera como favorita o presenta una oferta para empezar."}</p></div>
       <div class="chart-period">${rows.length} procesos</div>
     </div>
@@ -424,6 +513,11 @@ function renderBuyerProcess() {
           <div class="process-extra"><em>Fase ${r.phase} · ${PHASES[r.phase - 1]}</em>${r.phase === 4 && lotProfiles[r.id] ? `<small>${cdLabel(r.id)} ${cdHtml(r.id)}</small>` : ""}</div>
         </div>`).join("")}
     </div>`;
+}
+
+/* Explicación de las fases estándar con su duración, para cada rol */
+function phaseGuide(role) {
+  return `<details class="how-auction"><summary>¿Cómo funciona el proceso?</summary><ol>${PROCESS_PHASES.map(p => `<li><b>${p.name}</b> <em>(${p.time})</em>. ${p[role]}</li>`).join("")}</ol></details>`;
 }
 
 /* ===== Gráficas premium ===== */

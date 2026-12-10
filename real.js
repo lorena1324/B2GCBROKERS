@@ -16,7 +16,7 @@ const sb = window.supabase?.createClient ? window.supabase.createClient(SUPABASE
 const real = { user: null, company: null, admin: false, poll: null, uuidByCode: {}, opUuidByCode: {} };
 
 const ENTITY_LABEL = { banco: "Banco", fintech: "Fintech", cooperativa: "Cooperativa", casa_cobranza: "Casa de cobranza", otro: "Otra entidad" };
-const STEP_ORDER = ["adjudicacion", "firmaVendedor", "firmaComprador", "pago", "confirmacionPago", "entrega", "recepcion"];
+const STEP_ORDER = ["adjudicacion", "firmaComprador", "firmaVendedor", "pago", "confirmacionPago", "entrega", "recepcion"];
 const BID_STATUS = { rechazada: "Rechazada", adjudicada: "Aceptada" };
 
 function isDemoEmail(email) {
@@ -65,7 +65,7 @@ async function realSignIn(email, password) {
   if (btn) { btn.disabled = true; btn.textContent = "Entrando…"; }
   const { data, error } = await sb.auth.signInWithPassword({ email, password });
   if (btn) { btn.disabled = false; btn.textContent = "Entrar a la plataforma"; }
-  if (error) { showToast(friendlyError(error)); return; }
+  if (error) { authError(friendlyError(error)); return; }
   closeAuth();
   await afterRealLogin(data.user);
 }
@@ -89,7 +89,7 @@ async function afterRealLogin(user) {
     company = res.data;
   }
   real.company = company;
-  if (company.status !== "aprobada") { openOnboarding(); return; }
+  if (company.status !== "aprobada") { await uploadPendingRegistrationDocs(); openOnboarding(); return; }
   await enterRealApp();
 }
 
@@ -386,6 +386,22 @@ async function uploadCompanyDoc(key, input) {
     showToast(`${REQUIRED_DOCS.find(d => d.key === key).label} subido.`);
     openOnboarding();
   } catch (e) { label.textContent = friendlyError(e); }
+}
+
+/* Los PDF que la empresa adjuntó en el registro quedaron en este navegador: se suben solos al primer ingreso */
+async function uploadPendingRegistrationDocs() {
+  const email = (real.user?.email || "").toLowerCase();
+  for (const d of REQUIRED_DOCS) {
+    if (real.company.docs?.[d.key]) continue;
+    let file = null;
+    try { file = await getFile(`pending:${email}:${d.key}`); } catch { }
+    if (!file) continue;
+    try {
+      const path = await uploadTo("company-docs", `${real.company.id}/${d.key}.pdf`, file, true);
+      const { data, error } = await sb.rpc("set_company_doc", { p_key: d.key, p_path: path, p_name: file.name || `${d.key}.pdf`, p_size: file.size });
+      if (!error && data) real.company = data;
+    } catch (e) { console.warn("No se pudo subir el documento del registro.", e); }
+  }
 }
 
 async function refreshOnboarding() {

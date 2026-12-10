@@ -263,7 +263,7 @@ function syncBot() {
   const root = $("#bot-root");
   if (!root) return;
   const adminOpen = $("#admin-shell") && !$("#admin-shell").classList.contains("hidden");
-  const hide = adminOpen || (appState.loggedIn && currentRole === "vendedor");
+  const hide = adminOpen; // el asistente también acompaña a la entidad vendedora
   root.classList.toggle("hidden", hide);
 }
 

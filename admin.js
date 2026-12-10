@@ -24,11 +24,18 @@ const REQUIRED_DOCS = [
 ];
 
 /* ===== Almacenamiento ===== */
+const YEAR = 365 * 864e5;
+const REJECTED_TTL = YEAR; // una empresa rechazada puede volver a aplicar durante un año; después la solicitud se elimina
+
 function loadCompanies() {
   try {
     // Migración: el rol "originador" ahora se llama "vendedor"
-    return JSON.parse(localStorage.getItem(COMPANIES_KEY) || "[]")
+    const all = JSON.parse(localStorage.getItem(COMPANIES_KEY) || "[]")
       .map(c => c.role === "originador" ? { ...c, role: "vendedor" } : c);
+    const now = Date.now();
+    const kept = all.filter(c => !(c.status === "rechazada" && c.reviewedAt && now - Date.parse(c.reviewedAt) > REJECTED_TTL));
+    if (kept.length !== all.length) localStorage.setItem(COMPANIES_KEY, JSON.stringify(kept));
+    return kept;
   } catch { return []; }
 }
 function saveCompanies(list) {
@@ -70,8 +77,32 @@ function openAdminLogin() {
   showToast("Credenciales de administrador cargadas. Pulsa “Entrar a la plataforma”.");
 }
 
+/* ===== Contraseñas: nunca en texto plano =====
+   PBKDF2-SHA256 con sal aleatoria (WebCrypto). En el backend real
+   se usará Argon2id o bcrypt; aquí es el equivalente del navegador. */
+const toHex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+
+async function hashPassword(password, saltHex) {
+  const salt = saltHex ? new Uint8Array(saltHex.match(/../g).map(h => parseInt(h, 16))) : crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 120000, hash: "SHA-256" }, key, 256);
+  return { hash: toHex(bits), salt: toHex(salt) };
+}
+
+async function checkPassword(user, password) {
+  if (user.hash && user.salt) return (await hashPassword(password, user.salt)).hash === user.hash;
+  return !!user.password && user.password === password; // cuentas creadas antes del cambio
+}
+
+/* Token de activación: 32 bytes aleatorios, vence en 48 h y se usa una sola vez */
+const ACTIVATION_TTL = 48 * 36e5;
+function newActivation() {
+  return { token: toHex(crypto.getRandomValues(new Uint8Array(32))), expiresAt: Date.now() + ACTIVATION_TTL, used: false };
+}
+const activationLink = c => `${location.origin}${location.pathname}#activar=${c.activation?.token || ""}`;
+
 /* ===== Autenticación ===== */
-function authenticate(email, password) {
+async function authenticate(email, password) {
   if (email === ADMIN_ACCOUNT.email) {
     return password === ADMIN_ACCOUNT.password
       ? { admin: true }
@@ -80,7 +111,8 @@ function authenticate(email, password) {
 
   const company = loadCompanies().find(c => c.user && c.user.email === email);
   if (company) {
-    if (company.user.password !== password) return { error: "Correo o contraseña incorrectos." };
+    if (company.user.status === "pendiente_activacion") return { error: "Tu cuenta aún no está activa. Abre el enlace de activación que te enviamos para crear tu contraseña." };
+    if (!await checkPassword(company.user, password)) return { error: "Correo o contraseña incorrectos." };
     if (company.status === "suspendida") return { error: "Tu cuenta está suspendida. Escríbenos a contacto@b2gcbrokers.co." };
     return {
       role: company.role,
@@ -146,14 +178,26 @@ function openRegister(role) {
 
       <div class="form-grid">
         <div class="field"><label for="reg-entity">Tipo de entidad *</label><select id="reg-entity">${ENTITY_OPTIONS.vendedor.map(o => `<option value="${o[0]}">${o[1]}</option>`).join("")}</select></div>
-        <div class="field"><label for="reg-name">Razón social *</label><input id="reg-name" type="text" placeholder="Mi Empresa S.A.S."></div>
-        <div class="field"><label for="reg-nit">NIT *</label><input id="reg-nit" type="text" inputmode="numeric" placeholder="900.123.456-7"></div>
-        <div class="field"><label for="reg-contact">Representante legal *</label><input id="reg-contact" type="text" placeholder="Nombre completo"></div>
-        <div class="field"><label for="reg-city">Ciudad</label><input id="reg-city" type="text" placeholder="Bogotá"></div>
-        <div class="field"><label for="reg-phone">Celular / WhatsApp *</label><input id="reg-phone" type="tel" placeholder="300 000 0000"></div>
-        <div class="field"><label for="reg-email">Correo corporativo *</label><input id="reg-email" type="email" placeholder="nombre@empresa.com" autocomplete="email"></div>
+        <div class="field"><label for="reg-name">Razón social *</label><input id="reg-name" type="text" maxlength="120" placeholder="Mi Empresa S.A.S." data-only="razon"></div>
+        <div class="field"><label for="reg-nit">NIT *</label><input id="reg-nit" type="text" inputmode="numeric" maxlength="15" placeholder="900.123.456-7" data-only="nit"></div>
+        <div class="field"><label for="reg-contact">Representante legal *</label><input id="reg-contact" type="text" maxlength="80" placeholder="Nombre completo" data-only="nombre"></div>
+        <div class="field"><label for="reg-city">Ciudad</label><input id="reg-city" type="text" maxlength="60" placeholder="Bogotá" data-only="nombre"></div>
+        <div class="field"><label for="reg-phone">Celular / WhatsApp *</label><input id="reg-phone" type="tel" inputmode="numeric" maxlength="10" placeholder="3000000000" data-only="digitos"></div>
+        <div class="field"><label for="reg-email">Correo corporativo *</label><input id="reg-email" type="email" maxlength="120" placeholder="nombre@empresa.com" autocomplete="email" data-only="correo"></div>
         <div class="field"><label for="reg-password">Contraseña * <small>(mín. 8 caracteres)</small></label><input id="reg-password" type="password" autocomplete="new-password"></div>
         <div class="field"><label for="reg-password2">Confirmar contraseña *</label><input id="reg-password2" type="password" autocomplete="new-password"></div>
+      </div>
+
+      <div class="doc-upload-title">Documentos de la empresa en PDF <span>(máx. 3 MB cada uno)</span></div>
+      <div class="doc-upload-list">
+        ${REQUIRED_DOCS.map(d => `
+          <label class="doc-upload" id="reg-doc-${d.key}">
+            <input type="file" accept="application/pdf,.pdf" onchange="pickRegDoc('${d.key}', this)">
+            <div class="doc-upload-icon">PDF</div>
+            <div class="doc-upload-text"><strong>${d.label} *</strong><span class="doc-upload-hint">${d.hint}</span>
+              <span class="doc-upload-file" id="reg-file-${d.key}">Haz clic para seleccionar el archivo</span></div>
+            <div class="doc-upload-check">✓</div>
+          </label>`).join("")}
       </div>
 
       <label class="consent">
@@ -161,12 +205,62 @@ function openRegister(role) {
         <span>Autorizo el tratamiento de los datos y documentos con fines de verificación (Ley 1581 de 2012).</span>
       </label>
 
+      <div id="reg-error" class="offer-alert warn hidden" role="alert"></div>
+
       <button type="button" class="btn btn-navy" style="width:100%;" id="reg-submit" onclick="submitRegistration()">Crear cuenta</button>
       <p class="modal-switch">¿Ya tienes cuenta? <button type="button" class="btn-text" onclick="closeRegister();openAuth('login')">Inicia sesión</button></p>
+      <div class="modal-foot-actions"><button type="button" class="btn btn-ghost btn-small" onclick="closeRegister()">Cerrar</button></div>
     </div>`;
-  overlay.addEventListener("click", e => { if (e.target === overlay) closeRegister(); });
+  // Hacer clic por fuera ya no cierra el registro: así no se pierde lo escrito
   document.body.appendChild(overlay);
+  bindStrictInputs(overlay);
+  regDocs = {};
   if (role === "comprador") pickRegRole($('#reg-role-pick .role-opt[data-role="comprador"]'));
+}
+
+/* Campos estrictos: cada campo solo acepta los caracteres que le corresponden */
+const ONLY = {
+  digitos: /[^0-9]/g,
+  nit: /[^0-9.\-]/g,
+  nombre: /[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ .'\-]/g,
+  razon: /[^A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ .,&'\-]/g,
+  correo: /[^A-Za-z0-9@._+\-]/g
+};
+function bindStrictInputs(root) {
+  root.querySelectorAll("[data-only]").forEach(input => {
+    const re = ONLY[input.dataset.only];
+    if (!re) return;
+    input.addEventListener("input", () => {
+      const clean = input.value.replace(re, "");
+      if (clean !== input.value) {
+        const pos = input.selectionStart - (input.value.length - clean.length);
+        input.value = clean;
+        try { input.setSelectionRange(pos, pos); } catch { }
+        input.classList.add("input-rejected");
+        setTimeout(() => input.classList.remove("input-rejected"), 400);
+      }
+    });
+  });
+}
+
+/* Documentos elegidos en el registro (se guardan al enviar) */
+let regDocs = {};
+function pickRegDoc(key, input) {
+  const file = input.files?.[0];
+  const label = $(`#reg-file-${key}`);
+  const box = $(`#reg-doc-${key}`);
+  if (!file) return;
+  if (!(file.type === "application/pdf" || /\.pdf$/i.test(file.name))) { label.textContent = "Solo se aceptan archivos PDF."; box.classList.remove("done"); delete regDocs[key]; return; }
+  if (file.size > MAX_PDF) { label.textContent = "El archivo supera 3 MB."; box.classList.remove("done"); delete regDocs[key]; return; }
+  regDocs[key] = file;
+  label.textContent = `${file.name} · ${formatFileSize(file.size)}`;
+  box.classList.add("done");
+}
+
+function regError(message) {
+  const box = $("#reg-error");
+  if (box) { box.classList.remove("hidden"); box.innerHTML = `<strong>${escapeHtml(message)}</strong>`; box.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+  showToast(message);
 }
 
 function closeRegister() { $("#register-overlay")?.remove(); }
@@ -186,31 +280,58 @@ async function submitRegistration() {
     city: v("#reg-city"), email: v("#reg-email").toLowerCase(), phone: v("#reg-phone"), password: $("#reg-password")?.value || ""
   };
 
-  if (!data.name || !data.nit || !data.contactName || !data.email || !data.phone) { showToast("Completa los campos obligatorios (*)."); return; }
-  if (!/^\S+@\S+\.\S+$/.test(data.email)) { showToast("Revisa el formato del correo."); return; }
-  if (data.nit.replace(/\D/g, "").length < 8) { showToast("El NIT parece incompleto."); return; }
-  if (data.password.length < 8) { showToast("La contraseña debe tener al menos 8 caracteres."); return; }
-  if (data.password !== ($("#reg-password2")?.value || "")) { showToast("Las contraseñas no coinciden."); return; }
-  if (!$("#reg-consent")?.checked) { showToast("Debes autorizar el tratamiento de datos."); return; }
-  if (loadCompanies().some(c => (c.email || "").toLowerCase() === data.email)) { showToast("Ese correo ya tiene una solicitud registrada."); return; }
-  if (isDemoEmail(data.email)) { showToast("Ese correo es de una cuenta demo. Usa el correo real de tu empresa."); return; }
+  $("#reg-error")?.classList.add("hidden");
+  if (!data.name || !data.nit || !data.contactName || !data.email || !data.phone) return regError("Completa los campos obligatorios (*).");
+  if (!/^\S+@\S+\.\S+$/.test(data.email)) return regError("Revisa el formato del correo.");
+  if (data.nit.replace(/\D/g, "").length < 8) return regError("El NIT parece incompleto: debe tener al menos 8 dígitos.");
+  if (!/^3\d{9}$/.test(data.phone)) return regError("El celular debe tener 10 dígitos y empezar por 3.");
+  if (data.contactName.split(/\s+/).filter(Boolean).length < 2) return regError("Escribe nombre y apellido del representante legal.");
+  if (data.password.length < 8) return regError("La contraseña debe tener al menos 8 caracteres.");
+  if (data.password !== ($("#reg-password2")?.value || "")) return regError("Las contraseñas no coinciden.");
+  const missingDoc = REQUIRED_DOCS.find(d => !regDocs[d.key]);
+  if (missingDoc) return regError(`Adjunta el documento: ${missingDoc.label}.`);
+  if (!$("#reg-consent")?.checked) return regError("Debes autorizar el tratamiento de datos.");
+  const previous = loadCompanies().find(c => (c.email || "").toLowerCase() === data.email);
+  if (previous && previous.status !== "rechazada") return regError("Ese correo ya tiene una solicitud registrada.");
+  if (isDemoEmail(data.email) && !previous) return regError("Ese correo es de una cuenta demo. Usa el correo real de tu empresa.");
 
   const btn = $("#reg-submit");
   btn.disabled = true; btn.textContent = "Registrando…";
-  const res = await realSignUp(data); // real.js
-  if (res.offline) { showRegistrationPending(data, saveLocalRequest(data).id); return; } // sin servidor: queda en este navegador
-  if (res.error) { btn.disabled = false; btn.textContent = "Crear cuenta"; showToast(res.error); return; }
+  // Una empresa rechazada vuelve a aplicar sobre su misma solicitud (tiene un año para hacerlo)
+  const res = previous ? { offline: true } : await realSignUp(data); // real.js
+  if (res.offline) {
+    const company = saveLocalRequest(data, previous?.id);
+    await Promise.all(Object.entries(regDocs).map(([key, file]) => putFile(`${company.id}:${key}`, file).catch(() => null)));
+    showRegistrationPending(data, company.id, !!previous);
+    return;
+  }
+  if (res.error) { btn.disabled = false; btn.textContent = "Crear cuenta"; regError(res.error); return; }
+  // Modo real: los PDF quedan guardados en este navegador y se suben solos al primer ingreso (real.js)
+  await Promise.all(Object.entries(regDocs).map(([key, file]) => putFile(`pending:${data.email}:${key}`, file).catch(() => null)));
   if (res.session) return;
   showRegistrationPending(data);
 }
 
 /* Solicitud guardada en este navegador; la ve el panel de administración */
-function saveLocalRequest(data) {
+function saveLocalRequest(data, replaceId = null) {
   const list = loadCompanies();
+  const docs = Object.fromEntries(Object.entries(regDocs).map(([k, f]) => [k, { name: f.name, size: f.size }]));
+  const old = replaceId && list.find(c => c.id === replaceId);
+  if (old) {
+    // Nueva aplicación: conserva el radicado y deja rastro del rechazo anterior
+    Object.assign(old, {
+      role: data.role, entityType: data.entityType, name: data.name, nit: data.nit, nitDigits: data.nit.replace(/\D/g, ""),
+      contactName: data.contactName, phone: data.phone, city: data.city, status: "pendiente", docs,
+      history: [...(old.history || []), { at: new Date().toISOString(), text: `Volvió a aplicar tras el rechazo: ${old.reviewNote || "sin motivo"}` }],
+      reviewNote: "", reviewedAt: null, createdAt: new Date().toISOString()
+    });
+    saveCompanies(list);
+    return old;
+  }
   const company = {
     id: "EMP-" + String(list.length + 1).padStart(4, "0"), role: data.role, entityType: data.entityType, name: data.name, nit: data.nit,
     nitDigits: data.nit.replace(/\D/g, ""), contactName: data.contactName, email: data.email, phone: data.phone, city: data.city,
-    status: "pendiente", createdAt: new Date().toISOString(), docs: {}, user: null, reviewNote: "", reviewedAt: null
+    status: "pendiente", createdAt: new Date().toISOString(), docs, user: null, reviewNote: "", reviewedAt: null
   };
   list.push(company);
   saveCompanies(list);
@@ -218,15 +339,15 @@ function saveLocalRequest(data) {
 }
 
 /* Alerta final del registro: la empresa debe esperar la aprobación */
-function showRegistrationPending(data, radicado = "") {
+function showRegistrationPending(data, radicado = "", reapplied = false) {
   $("#register-overlay .register-modal").innerHTML = `
     <div class="register-success" role="alertdialog" aria-labelledby="reg-ok-title">
       <div class="success-mark">✓</div>
-      <h2 id="reg-ok-title">Tu empresa se ha registrado</h2>
+      <h2 id="reg-ok-title">${reapplied ? "Enviaste una nueva solicitud" : "Tu empresa se ha registrado"}</h2>
       <div class="offer-alert warn" style="text-align:left"><strong>Debes esperar la aprobación de B²GC Brokers.</strong><span>Aún no puedes entrar a la plataforma. B²GC Brokers revisará la solicitud de ${escapeHtml(data.name)} antes de darte acceso.</span></div>
       ${radicado
-        ? `<p>Número de radicado: <strong>${escapeHtml(radicado)}</strong></p><p class="muted">Cuando se apruebe, B²GC Brokers te entregará tu usuario y contraseña.</p>`
-        : `<p class="muted">Enviamos un enlace de confirmación a <strong>${escapeHtml(data.email)}</strong>. Ábrelo e inicia sesión para subir los documentos de tu empresa.</p>`}
+        ? `<p>Número de radicado: <strong>${escapeHtml(radicado)}</strong></p><p class="muted">Cuando se apruebe, te llegará al correo un enlace de activación (válido 48 horas) para que crees tu contraseña.</p>`
+        : `<p class="muted">Enviamos un enlace de confirmación a <strong>${escapeHtml(data.email)}</strong>. Ábrelo e inicia sesión: tus documentos se suben solos y quedan para revisión.</p>`}
       <button type="button" class="btn btn-navy" onclick="closeRegister()">Entendido</button>
     </div>`;
 }
@@ -278,6 +399,7 @@ function renderAdmin() {
   const shell = $("#admin-shell");
   if (!shell) return;
   if (adminView === "subastas") { renderAdminAnalytics(shell); return; }
+  if (adminView === "carteras") { renderAdminPortfolios(shell); return; }
   const all = loadCompanies();
   if (!adminFilter) adminFilter = all.some(c => c.status === "pendiente") ? "pendiente" : "todas";
   const count = s => all.filter(c => c.status === s).length;
@@ -376,21 +498,45 @@ function openReview(id) {
         }).join("")}
       </div>
 
-      ${c.user ? `
+      ${c.user ? (() => {
+        const pendingAct = c.user.status === "pendiente_activacion";
+        const expired = pendingAct && c.activation && Date.now() > c.activation.expiresAt;
+        return `
         <div class="cred-box">
           <div class="doc-upload-title" style="margin:0 0 8px">Usuario asignado</div>
           <div><span>Usuario</span><strong>${escapeHtml(c.user.email)}</strong></div>
-          <div><span>Contraseña</span><strong>${escapeHtml(c.user.password)}</strong></div>
+          <div><span>Estado</span><strong>${pendingAct ? (expired ? "Enlace vencido · genera uno nuevo" : `Pendiente de activación · vence ${new Date(c.activation.expiresAt).toLocaleString("es-CO")}`) : "Activa · contraseña creada por la empresa"}</strong></div>
+          <p class="cred-note">La contraseña nunca se muestra ni se guarda en texto plano: la empresa la crea desde un enlace de activación de un solo uso.</p>
+          ${pendingAct && !expired ? `<div class="activation-link"><input type="text" readonly value="${escapeHtml(activationLink(c))}" onclick="this.select()"></div>` : ""}
           <div class="cred-actions">
-            <button class="btn btn-ghost btn-small" onclick="copyCredentials('${c.id}')">Copiar credenciales</button>
-            <button class="btn btn-ghost btn-small" onclick="resetCompanyPassword('${c.id}')">Generar nueva contraseña</button>
+            ${pendingAct && !expired ? `<button class="btn btn-ghost btn-small" onclick="copyCredentials('${c.id}')">Copiar enlace</button>
+              <a class="btn btn-ghost btn-small" href="${escapeHtml(activationMailto(c))}">Enviar por correo</a>` : ""}
+            <button class="btn btn-ghost btn-small" onclick="resetCompanyPassword('${c.id}')">${pendingAct ? "Generar nuevo enlace" : "Restablecer contraseña"}</button>
             ${c.status === "aprobada"
               ? `<button class="btn btn-danger-soft btn-small" onclick="setCompanyStatus('${c.id}','suspendida')">Suspender acceso</button>`
               : `<button class="btn btn-blue-soft btn-small" onclick="setCompanyStatus('${c.id}','aprobada')">Reactivar acceso</button>`}
           </div>
-        </div>` : ""}
+        </div>`;
+      })() : ""}
 
-      ${c.reviewNote ? `<div class="page-placeholder" style="margin-top:14px"><strong>Motivo / nota</strong><span>${escapeHtml(c.reviewNote)}</span></div>` : ""}
+      ${c.reviewNote ? `<div class="page-placeholder" style="margin-top:14px"><strong>Motivo / nota</strong><span>${escapeHtml(c.reviewNote)}</span>${c.status === "rechazada" && c.reviewedAt ? `<small>Puede volver a aplicar hasta el ${new Date(Date.parse(c.reviewedAt) + REJECTED_TTL).toLocaleDateString("es-CO")}; después la solicitud se elimina.</small>` : ""}</div>` : ""}
+      ${(c.history || []).length ? `<div class="op-log" style="margin-top:14px"><div class="meta-line"><strong>Historial de la empresa</strong></div>${c.history.slice().reverse().map(h => `<div><small>${new Date(h.at).toLocaleString("es-CO")}</small><span>${escapeHtml(h.text)}</span></div>`).join("")}</div>` : ""}
+
+      <details class="admin-edit">
+        <summary>Editar o eliminar la empresa</summary>
+        <p class="cred-note">Úsalo con discreción: cada cambio queda en el historial de la empresa.</p>
+        <div class="form-grid">
+          <div class="field"><label>Razón social</label><input id="ed-name" type="text" value="${escapeHtml(c.name)}" data-only="razon"></div>
+          <div class="field"><label>NIT</label><input id="ed-nit" type="text" value="${escapeHtml(c.nit)}" data-only="nit"></div>
+          <div class="field"><label>Representante legal</label><input id="ed-contact" type="text" value="${escapeHtml(c.contactName)}" data-only="nombre"></div>
+          <div class="field"><label>Celular</label><input id="ed-phone" type="tel" maxlength="10" value="${escapeHtml(String(c.phone || "").replace(/\D/g, ""))}" data-only="digitos"></div>
+          <div class="field"><label>Ciudad</label><input id="ed-city" type="text" value="${escapeHtml(c.city || "")}" data-only="nombre"></div>
+        </div>
+        <div class="offer-actions" style="justify-content:space-between">
+          <button class="btn btn-danger-soft btn-small" onclick="deleteCompany('${c.id}')">${c.status === "rechazada" ? "Eliminar del historial" : "Eliminar empresa"}</button>
+          <button class="btn btn-navy btn-small" onclick="saveCompanyEdit('${c.id}')">Guardar cambios</button>
+        </div>
+      </details>
 
       ${pend ? `
         <div class="field" style="margin-top:18px"><label for="rv-user">Usuario a otorgar</label>
@@ -404,9 +550,90 @@ function openReview(id) {
     </div>`;
   el.addEventListener("click", e => { if (e.target === el) closeReview(); });
   document.body.appendChild(el);
+  bindStrictInputs(el);
 }
 
 function closeReview() { $("#admin-review")?.remove(); }
+
+function saveCompanyEdit(id) {
+  const list = loadCompanies();
+  const c = list.find(x => x.id === id);
+  if (!c) return;
+  const v = sel => ($(sel)?.value || "").trim();
+  const next = { name: v("#ed-name"), nit: v("#ed-nit"), contactName: v("#ed-contact"), phone: v("#ed-phone"), city: v("#ed-city") };
+  if (!next.name || next.nit.replace(/\D/g, "").length < 8 || !next.contactName) { showToast("Razón social, NIT (8 dígitos o más) y representante son obligatorios."); return; }
+  if (next.phone && !/^3\d{9}$/.test(next.phone)) { showToast("El celular debe tener 10 dígitos y empezar por 3."); return; }
+  const changed = Object.keys(next).filter(k => String(c[k] || "") !== next[k]);
+  if (!changed.length) { showToast("No hay cambios por guardar."); return; }
+  if (changed.includes("contactName")) c.repHistory = [...(c.repHistory || []), { name: c.contactName, until: new Date().toISOString() }];
+  Object.assign(c, next, { nitDigits: next.nit.replace(/\D/g, "") });
+  c.history = [...(c.history || []), { at: new Date().toISOString(), text: `B²GC Brokers editó: ${changed.join(", ")}.` }];
+  saveCompanies(list);
+  renderAdmin(); openReview(id);
+  showToast("Datos de la empresa actualizados.");
+}
+
+function deleteCompany(id) {
+  const c = loadCompanies().find(x => x.id === id);
+  if (!c) return;
+  if (!confirm(`¿Eliminar ${c.name} (${c.id})?\n\nSe borran la solicitud, el usuario y sus documentos de este navegador. No se puede deshacer.`)) return;
+  saveCompanies(loadCompanies().filter(x => x.id !== id));
+  closeReview(); renderAdmin();
+  showToast(`${c.name} eliminada.`);
+}
+
+function activationMailto(c) {
+  const body = `Hola ${c.contactName},\n\nB²GC Brokers aprobó a ${c.name}. Crea tu contraseña en este enlace (vence en 48 horas y sirve una sola vez):\n${activationLink(c)}\n\nTu usuario es ${c.user.email}.`;
+  return `mailto:${encodeURIComponent(c.user.email)}?subject=${encodeURIComponent("Activa tu cuenta en B²GC Brokers")}&body=${encodeURIComponent(body)}`;
+}
+
+/* ===== Activación de la cuenta: la empresa crea su contraseña ===== */
+function openActivation(token) {
+  const c = loadCompanies().find(x => x.activation?.token === token);
+  $("#activation-overlay")?.remove();
+  const el = document.createElement("div");
+  el.id = "activation-overlay";
+  el.className = "overlay";
+  const invalid = !c ? "Este enlace no es válido." : c.activation.used ? "Este enlace ya se usó. Inicia sesión con tu contraseña." : Date.now() > c.activation.expiresAt ? "Este enlace venció. Pide a B²GC Brokers uno nuevo." : "";
+  el.innerHTML = `
+    <div class="modal modal-wrap">
+      <div class="modal-brand">B<span>2</span>GC</div>
+      <h2>Activa tu cuenta</h2>
+      ${invalid ? `<div class="offer-alert warn"><strong>${invalid}</strong></div>
+        <div class="offer-actions"><button class="btn btn-navy" onclick="closeActivation()">Entendido</button></div>` : `
+      <p class="sub">${escapeHtml(c.name)} · usuario <strong>${escapeHtml(c.user.email)}</strong></p>
+      <div class="field"><label for="act-pass">Crea tu contraseña <small>(mín. 10 caracteres, una mayúscula y un número)</small></label><input id="act-pass" type="password" autocomplete="new-password"></div>
+      <div class="field"><label for="act-pass2">Confírmala</label><input id="act-pass2" type="password" autocomplete="new-password"></div>
+      <div id="act-error" class="offer-alert warn hidden" role="alert"></div>
+      <button class="btn btn-navy" style="width:100%" onclick="submitActivation('${token}')">Activar cuenta</button>`}
+      <div class="modal-foot-actions"><button type="button" class="btn btn-ghost btn-small" onclick="closeActivation()">Cerrar</button></div>
+    </div>`;
+  document.body.appendChild(el);
+}
+
+function closeActivation() {
+  $("#activation-overlay")?.remove();
+  if (location.hash.startsWith("#activar=")) history.replaceState(null, "", location.pathname);
+}
+
+async function submitActivation(token) {
+  const pass = $("#act-pass")?.value || "", pass2 = $("#act-pass2")?.value || "";
+  const fail = m => { const b = $("#act-error"); b.classList.remove("hidden"); b.innerHTML = `<strong>${m}</strong>`; };
+  if (pass.length < 10 || !/[A-Z]/.test(pass) || !/\d/.test(pass)) return fail("La contraseña debe tener al menos 10 caracteres, una mayúscula y un número.");
+  if (pass !== pass2) return fail("Las contraseñas no coinciden.");
+  const list = loadCompanies();
+  const c = list.find(x => x.activation?.token === token);
+  if (!c || c.activation.used || Date.now() > c.activation.expiresAt) return fail("El enlace ya no es válido.");
+  const { hash, salt } = await hashPassword(pass);
+  c.user = { email: c.user.email, hash, salt, status: "activa" };
+  c.activation.used = true; // el token no se puede reutilizar
+  c.history = [...(c.history || []), { at: new Date().toISOString(), text: "La empresa activó su cuenta y creó su contraseña." }];
+  saveCompanies(list);
+  closeActivation();
+  openAuth("login");
+  const e = $("#auth-email"); if (e) e.value = c.user.email;
+  showToast("Cuenta activada. Ya puedes iniciar sesión.");
+}
 
 async function companyDocBlob(id, key) { return getFile(`${id}:${key}`); }
 
@@ -448,13 +675,16 @@ function approveCompany(id) {
   }
   const c = list.find(x => x.id === id);
   c.status = "aprobada";
-  c.user = { email: userEmail, password: genPassword() };
+  // Sin contraseña utilizable: la empresa la crea con el enlace de activación
+  c.user = { email: userEmail, status: "pendiente_activacion" };
+  c.activation = newActivation();
   c.reviewedAt = new Date().toISOString();
   c.reviewNote = ($("#rv-note")?.value || "").trim();
+  c.history = [...(c.history || []), { at: c.reviewedAt, text: "Aprobada por B²GC Brokers. Se generó el enlace de activación." }];
   saveCompanies(list);
   renderAdmin();
   openReview(id);
-  showToast("Empresa aprobada. Copia las credenciales y envíaselas.");
+  showToast("Empresa aprobada. Envíale el enlace de activación (vence en 48 h).");
 }
 
 function rejectCompany(id) {
@@ -482,19 +712,22 @@ function resetCompanyPassword(id) {
   const list = loadCompanies();
   const c = list.find(x => x.id === id);
   if (!c?.user) return;
-  c.user.password = genPassword();
+  if (c.user.status !== "pendiente_activacion" && !confirm("¿Restablecer la contraseña? La actual deja de funcionar y la empresa debe crear una nueva con el enlace.")) return;
+  c.user = { email: c.user.email, status: "pendiente_activacion" };
+  c.activation = newActivation();
+  c.history = [...(c.history || []), { at: new Date().toISOString(), text: "Se generó un nuevo enlace de activación." }];
   saveCompanies(list);
   openReview(id);
-  showToast("Nueva contraseña generada.");
+  showToast("Nuevo enlace de activación generado (vence en 48 h).");
 }
 
 function copyCredentials(id) {
   const c = loadCompanies().find(x => x.id === id);
-  if (!c?.user) return;
-  const text = `B²GC Brokers\nUsuario: ${c.user.email}\nContraseña: ${c.user.password}\nIngreso: Iniciar sesión → "Soy ${c.role}"`;
+  if (!c?.user || !c.activation) return;
+  const text = `B²GC Brokers\nUsuario: ${c.user.email}\nActiva tu cuenta y crea tu contraseña (vence en 48 h, un solo uso):\n${activationLink(c)}`;
   (navigator.clipboard?.writeText(text) || Promise.reject()).then(
-    () => showToast("Credenciales copiadas."),
-    () => showToast("No se pudo copiar; selecciónalas manualmente.")
+    () => showToast("Enlace de activación copiado."),
+    () => showToast("No se pudo copiar; selecciónalo manualmente.")
   );
 }
 
@@ -540,6 +773,7 @@ function adminHeader() {
       <a class="brand" href="#">B<span class="sup">2</span>GC Brokers <em class="admin-tag">ADMIN</em></a>
       <nav class="admin-nav">
         <button class="${adminView === "solicitudes" ? "active" : ""}" onclick="setAdminView('solicitudes')">Solicitudes de empresas${loadCompanies().some(c => c.status === "pendiente") ? ` <b>${loadCompanies().filter(c => c.status === "pendiente").length}</b>` : ""}</button>
+        <button class="${adminView === "carteras" ? "active" : ""}" onclick="setAdminView('carteras')">Carteras por publicar${(appState.demoPortfolios || []).some(p => p.stage === "revision") ? ` <b>${appState.demoPortfolios.filter(p => p.stage === "revision").length}</b>` : ""}</button>
         <button class="${adminView === "subastas" ? "active" : ""}" onclick="setAdminView('subastas')">Subastas y conversión</button>
       </nav>
       <div class="admin-top-right">

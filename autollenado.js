@@ -269,11 +269,8 @@ async function handlePortfolioFile(input) {
 /* Plantilla con las columnas que reconocemos (datos ficticios, sin datos personales) */
 function downloadPortfolioTemplate() {
   const csv = [
-    "id_deudor;numero_obligacion;tipo_producto;saldo_capital;dias_mora;ciudad",
-    "D0001;OB-10001;Consumo;2.350.000;95;Bogotá",
-    "D0001;OB-10002;Tarjeta de crédito;1.120.000;210;Bogotá",
-    "D0002;OB-10003;Consumo;4.800.000;400;Medellín",
-    "D0003;OB-10004;Libranza;3.050.000;35;Cali"
+    // Solo encabezados: la entidad vendedora llena una fila por obligación
+    "id_deudor;numero_obligacion;tipo_producto;saldo_capital;dias_mora;ciudad"
   ].join("\r\n");
   const url = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
   const a = document.createElement("a");

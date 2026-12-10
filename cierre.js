@@ -15,8 +15,9 @@
 
 const CLOSING_STEPS = [
   { key: "adjudicacion", label: "Adjudicación", role: "vendedor", action: "Adjudicar oferta", done: "Oferta adjudicada" },
-  { key: "firmaVendedor", label: "Firma del vendedor", role: "vendedor", action: "Firmar contrato de cesión", done: "Contrato firmado por el vendedor", kind: "firma" },
+  // Firma primero la casa de cobranza (quien gana la subasta) y luego la entidad vendedora
   { key: "firmaComprador", label: "Firma del comprador", role: "comprador", action: "Firmar contrato de cesión", done: "Contrato firmado por el comprador", kind: "firma" },
+  { key: "firmaVendedor", label: "Firma del vendedor", role: "vendedor", action: "Firmar contrato de cesión", done: "Contrato firmado por el vendedor", kind: "firma" },
   { key: "pago", label: "Pago", role: "comprador", action: "Registrar pago", done: "Pago registrado", kind: "pago" },
   { key: "confirmacionPago", label: "Confirmación del pago", role: "vendedor", action: "Confirmar recepción del pago", done: "Pago confirmado por el vendedor", kind: "check", check: "Confirmo que el valor adjudicado llegó a la cuenta de la empresa." },
   { key: "entrega", label: "Entrega de la cartera", role: "vendedor", action: "Entregar base y soportes", done: "Base de datos y soportes entregados", kind: "check", check: "Entregué la base de datos completa, los soportes y la notificación de cesión a los deudores." },
@@ -47,22 +48,34 @@ function syncLotStatuses() {
     if (!lot._base) lot._base = { status: lot.status, statusClass: lot.statusClass };
     const op = operationForLot(lot.id);
     if (op?.status === "Cerrada") { lot.status = "Vendida"; lot.statusClass = "badge-green"; }
-    else if (op) { lot.status = "En cierre"; lot.statusClass = "badge-gold"; }
-    else { lot.status = lot._base.status; lot.statusClass = lot._base.statusClass; }
+    else if (op) { lot.status = "Adjudicada · en cierre"; lot.statusClass = "badge-gold"; }
+    else if (lot.real && lot.dbStatus !== "publicada") { lot.status = lot._base.status; lot.statusClass = lot._base.statusClass; }
+    else {
+      // Estado de subasta: En revisión → Publicada → En vivo → Cerrada
+      const st = auctionState(lot.id);
+      const desierta = appState.autoClosed?.[lot.id] === "desierta";
+      [lot.status, lot.statusClass] = {
+        revision: ["En revisión", "badge-gold"], proxima: ["Publicada", "badge-blue"], vivo: ["En vivo", "badge-green"],
+        cerrada: [desierta ? "Desierta" : "Subasta cerrada", desierta ? "badge-red" : "badge-gold"]
+      }[st] || [lot._base.status, lot._base.statusClass];
+    }
   }));
 }
 
+const AUCTION_STATE_LABEL = { revision: "En revisión", proxima: "Publicada", vivo: "En vivo", cerrada: "Cerrada" };
+
 /* ===== Reglas del flujo (sin interfaz, para poder probarlas) ===== */
-function adjudicateOffer(offerId) {
+/* auto = true: la plataforma adjudica sola al cerrar la subasta (ya no hay botones de aceptar o rechazar) */
+function adjudicateOffer(offerId, auto = false) {
   const bid = findBid(offerId);
   if (!bid) return { error: "No encontramos esa oferta." };
   const lot = lotById(bid.lotId);
-  if (!lot || !sellerLotIds().includes(lot.id)) return { error: "Solo el vendedor dueño de la cartera puede adjudicarla." };
+  if (!lot || (!auto && !sellerLotIds().includes(lot.id))) return { error: "Solo el vendedor dueño de la cartera puede adjudicarla." };
   if (operationForLot(lot.id)) return { error: `${refOf(lot.id)} ya fue adjudicada (${operationForLot(lot.id).id}).` };
   if (bid.decision === "Rechazada") return { error: "Esa oferta fue rechazada; deshaz el rechazo antes de adjudicarla." };
 
   const seq = allOperations().length + 1;
-  const seller = originatorLots.find(l => l.id === lot.id)?.vendedor || appState.company;
+  const seller = lot.vendedor || originatorLots.find(l => l.id === lot.id)?.vendedor || appState.company;
   // B²GC Brokers queda registrado como intermediario de la operación
   const op = {
     id: `OP-${new Date().getFullYear()}-${String(seq).padStart(3, "0")}`,
@@ -71,8 +84,8 @@ function adjudicateOffer(offerId) {
     value: +(parseLotAmount(lot) * bid.percent / 100).toFixed(1),
     nominal: parseLotAmount(lot),
     status: "En cierre", createdAt: Date.now(),
-    steps: { adjudicacion: { at: nowText(), ts: Date.now(), by: seller } },
-    log: [{ at: nowText(), text: `${BROKER} registra la adjudicación: oferta ${bid.id} de ${bid.buyer} por ${bid.percent}% (${fmtM(parseLotAmount(lot) * bid.percent / 100)}).` }]
+    steps: { adjudicacion: { at: nowText(), ts: Date.now(), by: auto ? BROKER : seller, auto } },
+    log: [{ at: nowText(), text: `${BROKER} registra la adjudicación${auto ? " automática al cierre de la subasta (mejor oferta)" : ""}: oferta ${bid.id} de ${bid.buyer} por ${bid.percent}% (${fmtM(parseLotAmount(lot) * bid.percent / 100)}).` }]
   };
   allOperations().push(op);
   if (!appState.decisions) appState.decisions = {};
@@ -107,6 +120,7 @@ function advanceOperation(opId, key, payload = {}, role = currentRole) {
     if (!payload.accept) return { error: "Marca la confirmación para continuar." };
   }
 
+  if (payload.file) record.file = payload.file;            // soporte guardado (firma física o comprobante)
   op.steps[key] = record;
   op.log.push({ at: record.at, text: `${step.done}${record.signer ? ` (${record.signer})` : ""}${record.reference ? ` · ref. ${record.reference} · ${fmtM(record.amount)}` : ""}.` });
   if (!nextStep(op)) {
@@ -116,6 +130,7 @@ function advanceOperation(opId, key, payload = {}, role = currentRole) {
   }
   saveDemoState();
   syncLotStatuses();
+  notifyNextStep(op);
   return { ok: true, op, closed: op.status === "Cerrada" };
 }
 
@@ -129,6 +144,19 @@ function cancelOperation(opId) {
   saveDemoState();
   syncLotStatuses();
   return { ok: true };
+}
+
+/* Avisa a quien le toca el siguiente paso del cierre */
+function notifyNextStep(op) {
+  if (typeof notify !== "function") return;
+  const next = nextStep(op);
+  if (op.status === "Cerrada") {
+    [op.seller, op.buyer].forEach(c => notify(c, `${op.id} (${refOf(op.lotId)}) quedó cerrada. Ya puedes descargar el acta de cierre.`, { page: "cierre", op: op.id }, `closed:${op.id}:${c}`));
+    return;
+  }
+  if (!next) return;
+  const to = next.role === "vendedor" ? op.seller : op.buyer;
+  notify(to, `Te toca en ${op.id} (${refOf(op.lotId)}): ${next.label}.`, { page: "cierre", op: op.id }, `step:${op.id}:${next.key}`);
 }
 
 /* Datos válidos para que la contraparte responda en el entorno demo */
@@ -193,7 +221,9 @@ function renderClosingPage() {
     <div class="card page-card">
       <div class="section-kicker">CIERRE DE OPERACIONES · ${seller ? "VENDEDOR" : "COMPRADOR"}</div>
       <h2>Cierre de operaciones</h2>
-      <p>Cada operación avanza paso a paso: adjudicación, firmas, pago, entrega y paz y salvo. Solo se habilita el paso siguiente y cada uno tiene su responsable.</p>
+      <p>Cada operación avanza paso a paso: adjudicación automática, firma del comprador, firma del vendedor, pago, entrega y paz y salvo. Solo se habilita el paso siguiente y cada uno tiene su responsable. Si algo falla, usa “Informar inconveniente”.</p>
+      ${myTurn.length ? `<div class="closing-banner"><span class="pulse-dot"></span><div><strong>${myTurn.length === 1 ? "Tienes un paso pendiente" : `Tienes ${myTurn.length} pasos pendientes`}</strong><span>${myTurn.map(o => `${o.id}: ${nextStep(o).label}`).join(" · ")}</span></div>
+        <button class="btn btn-gold btn-small" onclick="openOperation('${myTurn[0].id}')">Continuar</button></div>` : ""}
       <div class="report-kpi-grid">
         <div class="report-kpi"><span>En cierre</span><strong>${open.length}</strong><small>Operaciones activas</small></div>
         <div class="report-kpi warn"><span>Te toca a ti</span><strong>${myTurn.length}</strong><small>Pasos pendientes de tu parte</small></div>
@@ -202,7 +232,7 @@ function renderClosingPage() {
       </div>
       ${mine.length ? `<div class="op-list">${mine.map(opCard).join("")}</div>` : `
         <div class="page-placeholder"><strong>Aún no hay operaciones en cierre</strong>
-          <span>${seller ? "Ve a “Ofertas recibidas” y adjudica una oferta para abrir el cierre." : "Cuando una entidad vendedora adjudique tu oferta, la operación aparecerá aquí."}</span>
+          <span>${seller ? "Cuando cierre una de tus subastas, la plataforma adjudica sola la mejor oferta y la operación aparece aquí." : "Si ganas una subasta, la operación aparece aquí y te avisamos."}</span>
           <button class="btn btn-navy btn-small" style="margin-top:12px" onclick="navigate(null,'${seller ? "ofertas" : "subastas"}')">${seller ? "Ir a ofertas recibidas" : "Ver carteras en subasta"}</button></div>`}
     </div>`;
 }
@@ -274,7 +304,8 @@ function openOperation(opId) {
           return `<li class="${rec ? "done" : current ? "current" : ""}">
             <span class="op-step-dot">${rec ? "✓" : i + 1}</span>
             <div><strong>${s.label}</strong><small>${rec ? `${escapeHtml(rec.at)} · ${escapeHtml(rec.by)}${rec.signer ? ` · firmó ${escapeHtml(rec.signer)}` : ""}${rec.reference ? ` · ref. ${escapeHtml(rec.reference)}` : ""}` : `Responsable: ${ROLE[s.role].el}`}</small>
-              ${rec?.file ? `<button class="btn-text" onclick="openSignedFile('operation-docs','${escapeHtml(rec.file)}')">Ver documento adjunto</button>` : ""}
+              ${rec?.file ? (appState.realMode ? `<button class="btn-text" onclick="openSignedFile('operation-docs','${escapeHtml(rec.file)}')">Ver documento adjunto</button>`
+                : `<button class="btn-text" onclick="downloadOpFile('${op.id}','${s.key}')">${s.kind === "pago" ? "Ver comprobante de pago" : "Ver documento adjunto"}</button>`) : ""}
               ${current ? (myTurn ? stepForm(op, s) : waitingBox(op, s)) : ""}
             </div>
           </li>`;
@@ -284,7 +315,8 @@ function openOperation(opId) {
       <div class="op-log"><div class="meta-line"><strong>Historial</strong></div>${op.log.slice().reverse().map(l => `<div><small>${escapeHtml(l.at)}</small><span>${escapeHtml(l.text)}</span></div>`).join("")}</div>
 
       <div class="offer-actions">
-        ${currentRole === "vendedor" && op.status === "En cierre" && stepsDone(op) === 1 ? `<button class="btn btn-danger-soft" onclick="uiCancelOperation('${op.id}')">Deshacer adjudicación</button>` : ""}
+        ${currentRole === "vendedor" && op.status === "En cierre" && stepsDone(op) === 1 && !op.steps.adjudicacion?.auto ? `<button class="btn btn-danger-soft" onclick="uiCancelOperation('${op.id}')">Deshacer adjudicación</button>` : ""}
+        ${op.status === "En cierre" && !appState.realMode ? `<button class="btn btn-ghost" onclick="reportIssue('${op.id}')">Informar inconveniente</button>` : ""}
         <button class="btn btn-ghost" onclick="downloadOpDoc('${op.id}','contrato')">${op.steps.firmaComprador ? "Descargar contrato" : "Descargar borrador del contrato"}</button>
         ${op.status === "Cerrada" ? `<button class="btn btn-navy" onclick="downloadOpDoc('${op.id}','acta')">Descargar acta de cierre</button>` : `<button class="btn btn-ghost" onclick="closeOperation()">Cerrar</button>`}
       </div>
@@ -299,13 +331,19 @@ function stepForm(op, s) {
   let fields = "";
   if (s.kind === "firma") fields = `
     <label class="offer-field"><span>Nombre de quien firma (representante legal)</span><input id="op-signer" type="text" placeholder="Nombre completo"></label>
-    <label class="consent"><input type="checkbox" id="op-accept"><span>Acepto los términos del contrato de cesión de cartera por ${fmtM(op.value)}.</span></label>`;
+    <label class="consent"><input type="checkbox" id="op-accept"><span>Acepto los términos del contrato de cesión de cartera por ${fmtM(op.value)}.</span></label>
+    ${appState.realMode ? "" : `<div class="op-physical"><span>¿Prefieres firma física?</span>
+      <button type="button" class="btn-text" onclick="downloadOpDoc('${op.id}','contrato')">Descarga el contrato</button>, fírmalo y súbelo (opcional):
+      <input id="op-file" type="file" accept=".pdf,.png,.jpg,.jpeg"></div>`}`;
   else if (s.kind === "pago") fields = `
     <div class="offer-summary"><span>Valor a pagar</span><strong>${fmtM(op.value)}</strong></div>
+    ${bankBox(op)}
     <label class="offer-field"><span>Referencia de la transferencia</span><input id="op-ref" type="text" placeholder="Ej: TRF-2026-00981"></label>
     <label class="offer-field"><span>Valor pagado (millones COP)</span><input id="op-amount" type="number" step="0.1" value="${op.value}"></label>
-    <small class="op-note">${appState.realMode ? "Haz la transferencia desde tu banco a la cuenta de la entidad vendedora y registra aquí la referencia y el comprobante." : "Demo: aquí solo se registra el pago; no se mueve dinero."}</small>`;
-  else fields = `<label class="consent"><input type="checkbox" id="op-accept"><span>${s.check}</span></label>`;
+    ${appState.realMode ? "" : `<label class="offer-field"><span>Comprobante de pago (PDF o imagen) *</span><input id="op-file" type="file" accept=".pdf,.png,.jpg,.jpeg"></label>`}
+    <small class="op-note">${appState.realMode ? "Haz la transferencia desde tu banco a la cuenta de la entidad vendedora y registra aquí la referencia y el comprobante." : "Demo: aquí solo se registra el pago; no se mueve dinero. La entidad vendedora podrá revisar el comprobante."}</small>`;
+  else fields = `${s.key === "confirmacionPago" && op.steps.pago?.file ? `<button type="button" class="btn btn-ghost btn-small" onclick="downloadOpFile('${op.id}','pago')">Revisar comprobante de pago</button>` : ""}
+    <label class="consent"><input type="checkbox" id="op-accept"><span>${s.check}</span></label>`;
   return `
     <div class="op-form">
       <div class="chip chip-warn">Te toca a ti</div>
@@ -316,6 +354,45 @@ function stepForm(op, s) {
     </div>`;
 }
 
+/* Cuenta bancaria de la entidad vendedora (tomada de Mi empresa) para el pago */
+function bankBox(op) {
+  const bank = typeof profileFor === "function" ? profileFor(op.seller)?.bank : null;
+  if (!bank) return `<div class="offer-alert warn"><strong>La entidad vendedora aún no registró su cuenta bancaria.</strong><span>${BROKER} te enviará los datos para la transferencia.</span></div>`;
+  return `<div class="bank-box"><div class="meta-line">Transfiere a la cuenta de la entidad vendedora</div>
+    <div><small>Titular</small><strong>${escapeHtml(bank.holder || op.seller)}</strong></div>
+    <div><small>Banco</small><strong>${escapeHtml(bank.bank || "—")}</strong></div>
+    <div><small>Tipo de cuenta</small><strong>${escapeHtml(bank.type || "—")}</strong></div>
+    <div><small>Número</small><strong>${escapeHtml(bank.number || "—")}</strong></div>
+    ${bank.holderNit ? `<div><small>NIT del titular</small><strong>${escapeHtml(bank.holderNit)}</strong></div>` : ""}</div>`;
+}
+
+async function downloadOpFile(opId, key) {
+  const op = opById(opId);
+  let blob = null;
+  try { blob = await getFile(`op:${opId}:${key}`); } catch { }
+  if (!blob) { showToast("El archivo no está guardado en este navegador."); return; }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = op?.steps[key]?.file || `${opId}-${key}`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/* Cualquiera de las partes puede reportar un problema en cualquier paso del cierre */
+function reportIssue(opId) {
+  const op = opById(opId);
+  if (!op) return;
+  const text = prompt("Cuéntanos qué inconveniente tienes con esta operación. B²GC Brokers te contactará.");
+  if (!text || !text.trim()) return;
+  op.log.push({ at: nowText(), text: `Inconveniente informado por ${appState.company}: ${text.trim()}` });
+  op.issues = [...(op.issues || []), { at: Date.now(), by: appState.company, text: text.trim() }];
+  saveDemoState();
+  notify("admin", `Inconveniente en ${op.id} (${refOf(op.lotId)}) informado por ${appState.company}: ${text.trim()}`);
+  notify(appState.company === op.seller ? op.buyer : op.seller, `${appState.company} informó un inconveniente en ${op.id}. ${BROKER} hace seguimiento.`, { page: "cierre", op: op.id });
+  showToast("Inconveniente informado. B²GC Brokers te contactará.");
+  openOperation(opId);
+}
+
 function waitingBox(op, s) {
   return `
     <div class="op-form waiting">
@@ -324,7 +401,7 @@ function waitingBox(op, s) {
     </div>`;
 }
 
-function submitStep(opId, key) {
+async function submitStep(opId, key) {
   const payload = {
     signer: $("#op-signer")?.value,
     accept: $("#op-accept")?.checked,
@@ -336,6 +413,13 @@ function submitStep(opId, key) {
     realAdvance(opId, key, payload, $("#op-file"));
     return;
   }
+  const file = $("#op-file")?.files?.[0];
+  if (key === "pago" && !file) {
+    const box = $("#op-error");
+    if (box) { box.classList.remove("hidden"); box.innerHTML = "<strong>Adjunta el comprobante de pago.</strong>"; }
+    return;
+  }
+  if (file) { try { await putFile(`op:${opId}:${key}`, file); payload.file = file.name; } catch { showToast("No pudimos guardar el archivo en este navegador."); } }
   const res = advanceOperation(opId, key, payload, currentRole);
   if (res.error) {
     const box = $("#op-error");
@@ -423,13 +507,14 @@ function runClosingFlowTest(show = true) {
     const adj = adjudicateOffer(offer.id);
     check("El vendedor adjudica la oferta y se crea la operación", adj.ok);
     const op = adj.op;
-    check("La subasta queda cerrada y el lote 'En cierre'", auctionState(lot.id) === "cerrada" && lotById(lot.id).status === "En cierre");
+    check("La subasta queda cerrada y el lote 'En cierre'", auctionState(lot.id) === "cerrada" && lotById(lot.id).status === "Adjudicada · en cierre");
     check("No se puede adjudicar dos veces la misma cartera", adjudicateOffer(bidsFor(lot.id).find(b => b.id !== offer.id)?.id || offer.id).error);
     check("No se puede saltar pasos (pago antes de las firmas)", advanceOperation(op.id, "pago", { reference: "TRF-1", amount: op.value }, "comprador").error);
-    check("Cada paso solo lo hace su responsable", advanceOperation(op.id, "firmaVendedor", { signer: "Ana Pérez", accept: true }, "comprador").error);
-    check("La firma exige aceptar los términos", advanceOperation(op.id, "firmaVendedor", { signer: "Ana Pérez", accept: false }, "vendedor").error);
-    check("Firma del vendedor", advanceOperation(op.id, "firmaVendedor", { signer: "Ana Pérez", accept: true }, "vendedor").ok);
-    check("Firma del comprador", advanceOperation(op.id, "firmaComprador", { signer: "Luis Gómez", accept: true }, "comprador").ok);
+    check("Cada paso solo lo hace su responsable", advanceOperation(op.id, "firmaComprador", { signer: "Luis Gómez", accept: true }, "vendedor").error);
+    check("El vendedor no firma antes que el comprador", advanceOperation(op.id, "firmaVendedor", { signer: "Ana Pérez", accept: true }, "vendedor").error);
+    check("La firma exige aceptar los términos", advanceOperation(op.id, "firmaComprador", { signer: "Luis Gómez", accept: false }, "comprador").error);
+    check("Firma del comprador (primero)", advanceOperation(op.id, "firmaComprador", { signer: "Luis Gómez", accept: true }, "comprador").ok);
+    check("Firma del vendedor (después)", advanceOperation(op.id, "firmaVendedor", { signer: "Ana Pérez", accept: true }, "vendedor").ok);
     check("Rechaza un pago con valor distinto al adjudicado", advanceOperation(op.id, "pago", { reference: "TRF-2026-1", amount: op.value - 10 }, "comprador").error);
     check("Pago registrado por el valor exacto", advanceOperation(op.id, "pago", { reference: "TRF-2026-1", amount: op.value }, "comprador").ok);
     check("El vendedor confirma el pago", advanceOperation(op.id, "confirmacionPago", { accept: true }, "vendedor").ok);

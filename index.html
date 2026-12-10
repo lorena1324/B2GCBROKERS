@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap">
-  <link rel="stylesheet" href="style.css?v=20261118c">
+  <link rel="stylesheet" href="style.css?v=20261210a">
 </head>
 
 <body>
@@ -392,6 +392,8 @@
       </div>
 
 
+      <div id="auth-error" class="offer-alert warn hidden" role="alert"></div>
+
       <!-- =================================================
            BOTÓN LOGIN
       ================================================== -->
@@ -430,6 +432,8 @@
         </button>
 
       </p>
+
+      <div class="modal-foot-actions"><button type="button" class="btn btn-ghost btn-small" onclick="closeAuth()">Cerrar</button></div>
 
     </div>
 
@@ -535,6 +539,12 @@
           </div>
 
 
+          <!-- Avisos -->
+          <button type="button" class="notif-bell" id="notif-bell" onclick="toggleNotifPanel(event)" aria-label="Avisos" title="Avisos" hidden>
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+            <b hidden></b>
+          </button>
+
           <!-- Selector de rol -->
 
           <div class="role-toggle">
@@ -563,7 +573,7 @@
 
           <!-- Empresa -->
 
-          <div class="company-chip">
+          <div class="company-chip clickable" role="button" tabindex="0" title="Mi empresa" onclick="navigate(null,'perfil')">
 
             <div class="avatar">
               CJ
@@ -742,14 +752,16 @@
   ====================================================== -->
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
-  <script src="app.js?v=20261118c"></script>
-  <script src="subastas.js?v=20261118c"></script>
-  <script src="cierre.js?v=20261118c"></script>
-  <script src="admin.js?v=20261118c"></script>
-  <script src="real.js?v=20261118c"></script>
-  <script src="autollenado.js?v=20261118c"></script>
-  <script src="bot.js?v=20261118c"></script>
-  <script src="efectos3d.js?v=20261118c"></script>
+  <script src="app.js?v=20261210a"></script>
+  <script src="subastas.js?v=20261210a"></script>
+  <script src="cierre.js?v=20261210a"></script>
+  <script src="admin.js?v=20261210a"></script>
+  <script src="real.js?v=20261210a"></script>
+  <script src="autollenado.js?v=20261210a"></script>
+  <script src="cuenta.js?v=20261210a"></script>
+  <script src="publicar.js?v=20261210a"></script>
+  <script src="bot.js?v=20261210a"></script>
+  <script src="efectos3d.js?v=20261210a"></script>
 
 
 
