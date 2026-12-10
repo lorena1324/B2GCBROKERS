@@ -1288,7 +1288,7 @@ async function realPublishPortfolio(code) {
   const res = await rpcOrToast("admin_publish_portfolio", { p_portfolio: p.uuid, p_starts: new Date(start).toISOString() });
   if (!res) return;
   await realSaveDetails({ ...p, uuid: res.id }, { args: {} }, `Publicada. Subasta en vivo: ${new Date(start).toLocaleString("es-CO")} (1 hora).`, "B²GC Brokers");
-  notify(p.vendedor, `B²GC Brokers publicó ${code}. Subasta en vivo: ${new Date(start).toLocaleString("es-CO")}. Desde ahora la cartera no se puede modificar ni eliminar.`, { page: "cartera", lot: code });
+  notify(p.vendedor, `B²GC Brokers publicó ${code}. Subasta en vivo: ${new Date(start).toLocaleString("es-CO")} (1 hora). Desde ahora la cartera no se puede modificar ni eliminar.`, { page: "cartera", lot: code });
   $("#pub-modal")?.remove();
   showToast(`${code} publicada. Ya la ven las casas de cobranza.`);
   renderRealAdmin();

@@ -447,8 +447,8 @@ begin
   if p_percent is null or p_percent < 0.1 or p_percent > 100 then raise exception 'El porcentaje debe estar entre 0,1%% y 100%%.'; end if;
   select max(percent) into best from public.bids where portfolio_id = p.id and status <> 'rechazada';
   -- Revisión diciembre 2026: la puja debe ser >= precio base y mayor que la última
-  if p_percent < p.reserve_percent then raise exception 'Tu oferta está por debajo del precio base: % del nominal.', p.reserve_percent; end if;
-  if best is not null and p_percent <= best then raise exception 'Tu oferta debe superar la última puja: % del nominal.', best; end if;
+  if p_percent < p.reserve_percent then raise exception '%', 'Tu oferta está por debajo del precio base: ' || trim_scale(p.reserve_percent) || '% del nominal.'; end if;
+  if best is not null and p_percent <= best then raise exception '%', 'Tu oferta debe superar la última puja: ' || trim_scale(best) || '% del nominal.'; end if;
   -- Oferta de último minuto: el cierre se extiende 3 minutos
   if p.ends_at - now() < interval '3 minutes' then
     update public.portfolios set ends_at = now() + interval '3 minutes' where id = p.id;
@@ -851,8 +851,8 @@ begin
   if now() >= p.ends_at then raise exception 'La subasta de esta cartera ya cerró.'; end if;
   if p_percent is null or p_percent < 0.1 or p_percent > 100 then raise exception 'El porcentaje debe estar entre 0,1%% y 100%%.'; end if;
   select max(percent) into best from public.bids where portfolio_id = p.id and status <> 'rechazada';
-  if p_percent < p.reserve_percent then raise exception 'Tu oferta está por debajo del precio base: % del nominal.', p.reserve_percent; end if;
-  if best is not null and p_percent <= best then raise exception 'Tu oferta debe superar la última puja: % del nominal.', best; end if;
+  if p_percent < p.reserve_percent then raise exception '%', 'Tu oferta está por debajo del precio base: ' || trim_scale(p.reserve_percent) || '% del nominal.'; end if;
+  if best is not null and p_percent <= best then raise exception '%', 'Tu oferta debe superar la última puja: ' || trim_scale(best) || '% del nominal.'; end if;
   if p.ends_at - now() < interval '3 minutes' then
     update public.portfolios set ends_at = now() + interval '3 minutes' where id = p.id;
   end if;
