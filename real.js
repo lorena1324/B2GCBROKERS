@@ -812,7 +812,7 @@ async function renderRealAdmin() {
             <td><strong>${escapeHtml(c.name)}</strong><br><small style="color:var(--muted-2)">${escapeHtml(c.city || "—")}</small></td>
             <td>${escapeHtml(c.nit)}</td><td>${ENTITY_LABEL[c.entity_type] || c.entity_type}</td>
             <td>${escapeHtml(c.contact_name)}<br><small style="color:var(--muted-2)">${escapeHtml(c.email)} · ${escapeHtml(c.phone)}</small></td>
-            <td>${REQUIRED_DOCS.filter(d => c.docs?.[d.key]).length}/3</td>
+            <td>${REQUIRED_DOCS.filter(d => c.docs?.[d.key]).length}/3${REQUIRED_DOCS.some(d => !c.docs?.[d.key]) ? `<br><small style="color:var(--muted-2)">Se suben cuando la empresa entra por primera vez</small>` : ""}</td>
             <td>${new Date(c.created_at).toLocaleDateString("es-CO")}</td>
             <td><span class="badge ${STATUS_CLASS[c.status]}">${STATUS_LABEL[c.status]}</span></td>
             <td><button class="btn btn-ghost btn-small" onclick="openRealReview('${c.id}')">${c.status === "pendiente" ? "Revisar" : "Ver"}</button></td>

@@ -35,8 +35,9 @@ Para probar una operación completa con datos reales, sin el demo:
 
 | Empresa | Rol | Correo |
 |---|---|---|
-| Banco Equipo B²GC S.A. | Entidad vendedora | `banco@equipo.b2gc.co` |
-| Cobranzas Equipo B²GC S.A.S. | Casa de cobranza | `cobranzas@equipo.b2gc.co` |
+| Bancolombia (prueba) | Entidad vendedora (banco) | `bancolombia@usuario.com` |
+| Tolumar (prueba) | Casa de cobranza (compradora) | `lorena.medina@tolumar.com` |
+| B²GC Brokers | Administración | `admin@usuario.com` |
 
 1. Ejecuta de nuevo todo `supabase/schema.sql` en el SQL Editor (trae el orden nuevo de firmas y las reglas de la puja).
 2. En **Authentication → Users → Add user**, crea los dos correos con la contraseña que defina el equipo y marca **Auto Confirm User**.

@@ -214,6 +214,38 @@ begin
   return c;
 end $$;
 
+-- La solicitud de la empresa se crea en cuanto se registra la cuenta (antes se creaba al primer
+-- ingreso, y B²GC no la veía mientras la empresa no confirmara el correo)
+create or replace function public.company_from_signup() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare r jsonb := new.raw_user_meta_data -> 'registration';
+begin
+  if r is null or exists (select 1 from public.companies where owner = new.id) then return new; end if;
+  begin
+    insert into public.companies (owner, role, entity_type, name, nit, contact_name, city, email, phone)
+    values (new.id, r ->> 'role', r ->> 'entityType', trim(r ->> 'name'), trim(r ->> 'nit'), trim(r ->> 'contactName'),
+            nullif(trim(coalesce(r ->> 'city', '')), ''), lower(new.email), trim(r ->> 'phone'));
+  exception when others then
+    raise warning 'No se pudo crear la empresa del registro %: %', new.email, sqlerrm; -- se crea al primer ingreso
+  end;
+  return new;
+end $$;
+drop trigger if exists company_from_signup on auth.users;
+create trigger company_from_signup after insert on auth.users for each row execute function public.company_from_signup();
+
+-- Registros anteriores que se quedaron sin empresa por no confirmar el correo
+insert into public.companies (owner, role, entity_type, name, nit, contact_name, city, email, phone)
+select u.id, r ->> 'role', r ->> 'entityType', trim(r ->> 'name'), trim(r ->> 'nit'), trim(r ->> 'contactName'),
+       nullif(trim(coalesce(r ->> 'city', '')), ''), lower(u.email), trim(r ->> 'phone')
+  from auth.users u, lateral (select u.raw_user_meta_data -> 'registration' as r) x
+ where r is not null and not exists (select 1 from public.companies c where c.owner = u.id)
+   and r ->> 'role' in ('vendedor', 'comprador')
+   and r ->> 'entityType' in ('banco', 'fintech', 'cooperativa', 'casa_cobranza', 'otro')
+   and length(trim(coalesce(r ->> 'name', ''))) >= 3
+   and length(regexp_replace(coalesce(r ->> 'nit', ''), '\D', '', 'g')) >= 8
+   and coalesce(trim(r ->> 'contactName'), '') <> '' and coalesce(trim(r ->> 'phone'), '') <> ''
+on conflict (owner) do nothing;
+
 -- Registra un documento ya subido (RUT, Cámara de Comercio, cédula)
 create or replace function public.set_company_doc(p_key text, p_path text, p_name text, p_size bigint) returns public.companies
 language plpgsql security definer set search_path = public as $$

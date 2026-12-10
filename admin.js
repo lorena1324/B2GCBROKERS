@@ -298,6 +298,8 @@ async function submitRegistration() {
   const btn = $("#reg-submit");
   btn.disabled = true; btn.textContent = "Registrando…";
   // Una empresa rechazada vuelve a aplicar sobre su misma solicitud (tiene un año para hacerlo)
+  // Los PDF se guardan antes de crear la cuenta: si Supabase abre la sesión de una vez, se suben en ese mismo momento
+  if (!previous) await Promise.all(Object.entries(regDocs).map(([key, file]) => putFile(`pending:${data.email}:${key}`, file).catch(() => null)));
   const res = previous ? { offline: true } : await realSignUp(data); // real.js
   if (res.offline) {
     const company = saveLocalRequest(data, previous?.id);
@@ -306,8 +308,7 @@ async function submitRegistration() {
     return;
   }
   if (res.error) { btn.disabled = false; btn.textContent = "Crear cuenta"; regError(res.error); return; }
-  // Modo real: los PDF quedan guardados en este navegador y se suben solos al primer ingreso (real.js)
-  await Promise.all(Object.entries(regDocs).map(([key, file]) => putFile(`pending:${data.email}:${key}`, file).catch(() => null)));
+  // Modo real: si hay que confirmar el correo, los PDF se suben solos al primer ingreso desde este navegador (real.js)
   if (res.session) return;
   showRegistrationPending(data);
 }
