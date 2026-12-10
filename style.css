@@ -5511,3 +5511,9 @@ tr.clickable:hover td { background: var(--paper); }
 body:has(#app-shell:not(.hidden)) .bot-fab { width: 52px; height: 52px; padding: 0; justify-content: center; }
 body:has(#app-shell:not(.hidden)) .bot-fab .bot-fab-text { display: none; }
 body:has(#app-shell:not(.hidden)) .bot-fab::before { content: "?"; font-size: 22px; font-weight: 800; }
+
+/* Entorno de pruebas aparte: sus accesos solo se ven con ?pruebas */
+html:not(.modo-pruebas) .solo-pruebas { display: none !important; }
+html.modo-pruebas .sin-pruebas { display: none !important; }
+.pruebas-banner { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 1200; padding: 6px 14px; border-radius: 999px; background: var(--gold-light); border: 1px solid #f3d79b; color: #7a4f08; font-size: 12px; font-weight: 600; box-shadow: 0 6px 18px rgba(16, 42, 86, .12); }
+.pruebas-banner a { color: var(--navy); text-decoration: underline; }

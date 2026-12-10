@@ -29,7 +29,25 @@ La plataforma tiene dos modos:
 
 Todas las reglas (quién puede hacer qué, orden de los pasos, valor exacto del pago, tarifa oculta para compradores, postores anónimos) se validan en el servidor.
 
-## Credenciales
+## Usuarios del equipo (modo real, desde cero)
+
+Para probar una operación completa con datos reales, sin el demo:
+
+| Empresa | Rol | Correo |
+|---|---|---|
+| Banco Equipo B²GC S.A. | Entidad vendedora | `banco@equipo.b2gc.co` |
+| Cobranzas Equipo B²GC S.A.S. | Casa de cobranza | `cobranzas@equipo.b2gc.co` |
+
+1. Ejecuta de nuevo todo `supabase/schema.sql` en el SQL Editor (trae el orden nuevo de firmas y las reglas de la puja).
+2. En **Authentication → Users → Add user**, crea los dos correos con la contraseña que defina el equipo y marca **Auto Confirm User**.
+3. Ejecuta `supabase/usuarios_equipo.sql`. Las dos empresas quedan aprobadas.
+4. El banco publica una cartera con una ventana corta (por ejemplo, de ahora a 10 minutos), la casa de cobranza oferta y, al cerrar la subasta, la plataforma del banco adjudica sola la mejor oferta. Luego firma el comprador, firma el banco, pago con comprobante, confirmación, entrega y paz y salvo.
+
+## Entorno de pruebas (demo)
+
+Queda aparte: se abre con `?pruebas` al final de la dirección (o con el enlace “Entorno de pruebas” al pie de la página). Fuera de ese enlace no se ven los botones ni se aceptan las cuentas demo.
+
+## Credenciales del entorno de pruebas
 
 ### Administrador
 - Correo: `admin@b2gc.co`

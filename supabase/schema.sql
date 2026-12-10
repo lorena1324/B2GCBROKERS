@@ -72,6 +72,9 @@ alter table public.portfolios add column if not exists parent_code text;
 alter table public.portfolios add column if not exists tramo text;
 alter table public.portfolios add column if not exists tramo_label text;
 alter table public.portfolios add column if not exists composition jsonb;
+-- Revisión diciembre 2026: el precio mínimo de venta puede ser 0%
+alter table public.portfolios drop constraint if exists portfolios_reserve_percent_check;
+alter table public.portfolios add constraint portfolios_reserve_percent_check check (reserve_percent between 0 and 100);
 
 create table if not exists public.bids (
   id uuid primary key default gen_random_uuid(),

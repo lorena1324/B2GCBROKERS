@@ -353,6 +353,15 @@ function openAuth(mode = "login") {
   setTimeout(() => { const email = $("#auth-email"); if (email) email.focus(); }, 150);
 }
 
+/* El entorno de pruebas (datos ficticios en este navegador) queda aparte: se abre con ?pruebas */
+const MODO_PRUEBAS = (() => {
+  try {
+    if (new URLSearchParams(location.search).has("pruebas")) sessionStorage.setItem("b2gc_pruebas", "1");
+    return sessionStorage.getItem("b2gc_pruebas") === "1";
+  } catch { return false; }
+})();
+document.documentElement.classList.toggle("modo-pruebas", MODO_PRUEBAS);
+
 function fillDemo(role) {
   const account = demoAccounts[role];
   const email = $("#auth-email"), password = $("#auth-password");
@@ -369,7 +378,7 @@ function scrollToId(id) {
 /* Cartera del sitio público: abre el demo de casa de cobranza filtrado por ese tipo */
 function openPublicPortfolio(type) {
   openAuth("login");
-  fillDemo("comprador");
+  if (MODO_PRUEBAS) fillDemo("comprador");
   typeFilter = type;
   showToast(`Entra al demo para ver la cartera de ${type.toLowerCase()}, o inicia sesión con tu cuenta.`);
 }
@@ -407,7 +416,7 @@ function openModality(key) {
       <p>${m.lead}</p>
       <ol class="modality-steps">${m.steps.map(s => `<li>${s}</li>`).join("")}</ol>
       <div class="offer-actions">
-        <button class="btn btn-ghost" onclick="$('#modality-overlay').remove();openAuth('login');fillDemo('comprador')">Probar el demo</button>
+        ${MODO_PRUEBAS ? `<button class="btn btn-ghost" onclick="$('#modality-overlay').remove();openAuth('login');fillDemo('comprador')">Probar el demo</button>` : ""}
         <button class="btn btn-navy" onclick="$('#modality-overlay').remove();openRegister()">Registrar mi empresa</button>
       </div>
     </div>`;
@@ -443,8 +452,12 @@ async function enterApp() {
   if (!emailValue) { authError("Ingresa tu correo corporativo."); email?.focus(); return; }
   if (!passwordValue) { authError("Ingresa tu contraseña."); password?.focus(); return; }
 
-  // Las cuentas demo funcionan en este navegador; las demás son cuentas reales en Supabase
+  // Las cuentas demo funcionan solo en el entorno de pruebas; las demás son cuentas reales en Supabase
   if (!isDemoEmail(emailValue)) { realSignIn(emailValue, passwordValue); return; }
+  if (!MODO_PRUEBAS) {
+    authError("Esa es una cuenta del entorno de pruebas. Ábrelo desde el enlace “Entorno de pruebas” al pie de la página.");
+    return;
+  }
 
   const picked = currentRole; // rol que eligió en el formulario
   const res = await authenticate(emailValue, passwordValue); // definido en admin.js
@@ -2470,7 +2483,9 @@ document.addEventListener("DOMContentLoaded", () => {
   scopeDemoData();
   buildSidebar();
   renderHeroChart(6);
-  if (location.hash === "#admin" && typeof openAdminLogin === "function") openAdminLogin();
+  if (location.hash === "#admin" && MODO_PRUEBAS && typeof openAdminLogin === "function") openAdminLogin();
+  if (MODO_PRUEBAS && !$("#pruebas-banner")) document.body.insertAdjacentHTML("afterbegin",
+    `<div id="pruebas-banner" class="pruebas-banner">Entorno de pruebas · datos ficticios guardados solo en este navegador · <a href="?" onclick="sessionStorage.removeItem('b2gc_pruebas')">Salir del entorno de pruebas</a></div>`);
   if (location.hash.startsWith("#activar=") && typeof openActivation === "function") openActivation(location.hash.slice(9));
   initReveal();
 
@@ -2479,5 +2494,5 @@ document.addEventListener("DOMContentLoaded", () => {
     $("#app-shell")?.classList.remove("hidden");
     setRole(currentRole);
   }
-  resumeDemoSession();
+  if (MODO_PRUEBAS) resumeDemoSession(); // fuera del entorno de pruebas no se retoma una sesión demo
 });

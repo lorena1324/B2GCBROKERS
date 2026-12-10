@@ -226,6 +226,28 @@ async function loadRealData() {
   [lots, originatorLots, buyerOpportunities].forEach(list => list.forEach(l => { if (l.parentId) l.tramoCount = tramoCount[l.parentId]; }));
   lots.forEach(l => { l._base = null; });
   syncLotStatuses();
+  if (seller && await autoAdjudicateReal()) await loadRealData();
+}
+
+/* Adjudicación automática: cuando la subasta de una cartera propia ya cerró, se adjudica
+   sola a la mejor oferta válida. Mientras no exista una tarea programada en el servidor,
+   la ejecuta la plataforma de la entidad vendedora al abrirse (y en cada actualización). */
+async function autoAdjudicateReal() {
+  real.adjTried = real.adjTried || new Set();
+  let done = false;
+  for (const lot of originatorLots) {
+    if (lot.dbStatus !== "publicada" || real.adjTried.has(lot.id) || operationForLot(lot.id)) continue;
+    const p = lotProfiles[lot.id];
+    if (!p || Date.now() < p.endsAt) continue;
+    real.adjTried.add(lot.id);
+    const best = bidsFor(lot.id).find(b => b.status === "enviada");
+    if (!best) continue;
+    const { data: op, error } = await sb.rpc("adjudicate_bid", { p_bid: best.id });
+    if (error) { console.warn("No se pudo adjudicar automáticamente.", error.message); continue; }
+    showToast(`La subasta de ${refOf(lot.id)} cerró: se adjudicó automáticamente a la mejor oferta (${best.percent}%). Operación ${op.code}.`);
+    done = true;
+  }
+  return done;
 }
 
 /* Una casa de cobranza abrió una cartera: el servidor la cuenta (máx. una vez cada 30 min por empresa) */

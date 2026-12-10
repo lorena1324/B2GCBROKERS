@@ -47,7 +47,7 @@
           </p>
           <div class="pub-actions">
             <button type="button" class="pub-btn" onclick="openAuth('register')">Registrar mi empresa</button>
-            <button type="button" class="pub-btn pub-btn-quiet" onclick="openAuth('login');fillDemo('comprador')">Probar con datos de ejemplo</button>
+            <button type="button" class="pub-btn pub-btn-quiet solo-pruebas" onclick="openAuth('login');fillDemo('comprador')">Probar con datos de ejemplo</button>
           </div>
         </div>
 
@@ -225,7 +225,9 @@
         <h3>Plataforma</h3>
         <p><button type="button" class="pub-link-btn" onclick="openAuth('login')">Iniciar sesión</button></p>
         <p><button type="button" class="pub-link-btn" onclick="openAuth('register')">Registrar empresa</button></p>
-        <p><button type="button" class="pub-link-btn" onclick="openAdminLogin()">Administración</button></p>
+        <p class="solo-pruebas"><button type="button" class="pub-link-btn" onclick="openAdminLogin()">Administración (pruebas)</button></p>
+        <p class="sin-pruebas"><a class="pub-link-btn" href="?pruebas">Entorno de pruebas</a></p>
+        <p class="solo-pruebas"><a class="pub-link-btn" href="?" onclick="sessionStorage.removeItem('b2gc_pruebas')">Salir del entorno de pruebas</a></p>
       </div>
     </footer>
 
@@ -381,7 +383,7 @@
 
       <p class="login-hint">Clientes: entra con el correo y la contraseña de tu empresa.</p>
 
-      <div class="demo-credentials">
+      <div class="demo-credentials solo-pruebas">
         <strong>¿SOLO QUIERES PROBAR? USA EL DEMO</strong>
         <span>Datos ficticios que se guardan solo en este navegador.</span>
         <div class="demo-buttons">
